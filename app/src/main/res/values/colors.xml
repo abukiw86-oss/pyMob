@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="blueprint_background">#0A111C</color>
+    <color name="blueprint_surface">#0E1725</color>
+    <color name="amber">#FFB454</color>
+</resources>
