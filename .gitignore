@@ -5,3 +5,9 @@ build/
 app/build/
 local.properties
 image.png
+keystore.properties
+keystore/
+*.jks
+*.keystore
+.idea/
+.DS_Store
