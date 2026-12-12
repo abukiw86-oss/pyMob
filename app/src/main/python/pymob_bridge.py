@@ -27,7 +27,7 @@ def _load_java_bridge():
     try:
         from java import jclass  # type: ignore
 
-        _JavaBridge = jclass("com.example.pyMob.PythonBridge")
+        _JavaBridge = jclass("com.abuki.pyMob.PythonBridge")
     except Exception:
         _JavaBridge = None
     return _JavaBridge
