@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,18 +7,98 @@ plugins {
     id("com.chaquo.python")
 }
 
+// ---------------------------------------------------------------------------
+// Build Python
+//
+// Chaquopy needs a host CPython 3.11 to prepare the bundled interpreter.
+// Set -Ppymob.buildPython=/path/to/python3.11 or PYMOB_BUILD_PYTHON to
+// override. The list below keeps the build portable across common setups.
+// ---------------------------------------------------------------------------
+val buildPython = sequenceOf(
+    providers.gradleProperty("pymob.buildPython").orNull,
+    providers.environmentVariable("PYMOB_BUILD_PYTHON").orNull,
+    "/home/abuki/.local/share/uv/python/cpython-3.11-linux-x86_64-gnu/bin/python3.11",
+    "/usr/bin/python3.11",
+    "/usr/local/bin/python3.11",
+).filterNotNull()
+    .firstOrNull { it == "python3.11" || File(it).canExecute() }
+    ?: "python3.11"
+
+// ---------------------------------------------------------------------------
+// Release signing
+//
+// keystore.properties is intentionally git-ignored. Keep a backup of it and
+// of the keystore: both are required to publish updates to the same app.
+// ---------------------------------------------------------------------------
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+val hasReleaseSigning = keystorePropertiesFile.isFile &&
+    !keystoreProperties.getProperty("storeFile").isNullOrBlank()
+
 android {
-    namespace = "com.example.pyMob"
+    namespace = "com.abuki.pyMob"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.pyMob"
+        applicationId = "com.abuki.pyMob"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.0.0"
+        resourceConfigurations += listOf("en")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Share the release key locally so a release APK can be installed
+            // over a debug build without wiping the student's projects.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            // Keep a universal APK for sharing; per-ABI APKs and the AAB are
+            // much smaller for actual distribution.
+            isUniversalApk = true
         }
     }
 
@@ -29,6 +111,26 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+
+    dependenciesInfo {
+        // The dependency metadata is only used by Play Console tooling and is
+        // not needed by the APK itself.
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/*.kotlin_module",
+                "META-INF/*.version",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+            )
+        }
     }
 
     sourceSets.getByName("main") {
@@ -52,7 +154,7 @@ chaquopy {
     sourceSets.getByName("main").srcDir("../common_py_modules")
     defaultConfig {
         version = "3.11"
-        buildPython("/home/abuki/.local/share/uv/python/cpython-3.11-linux-x86_64-gnu/bin/python3.11")
+        buildPython(buildPython)
         pip {
             install("pillow==11.0.0")
         }
@@ -64,7 +166,6 @@ dependencies {
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.13.0")
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
