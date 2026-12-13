@@ -294,3 +294,6 @@ and the editor/Python data flow.
 - IBM Plex Sans / Mono fonts (SIL Open Font License 1.1).
 - ``cs1robots``, ``cs1graphics``, ``cs1media`` and ``easygui`` are the course
   modules used by the CS1 curriculum; PyMob only adapts their runtime.
+
+## 👨‍💻 Developed By
+[`Abubeker`](https://github.com/abukiw86-oss).
