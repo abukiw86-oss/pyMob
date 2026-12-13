@@ -77,6 +77,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     private var sceneAutoShown = false
     private var outputManuallySelected = false
     private val sceneChannel = Channel<String>(Channel.CONFLATED)
+    private var pendingExternalFile: android.net.Uri? = null
 
     @Volatile
     private var sceneEpoch = 0
@@ -132,6 +133,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
                 activePath = file.relativePath
             }
             isReady = true
+            consumePendingExternalFile()
         }
     }
 
@@ -250,6 +252,45 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
         }
     }
 
+    /**
+     * Called when PyMob is chosen as the viewer for a `.py` file. The file is
+     * copied into the local "Opened Files" project while Android's temporary
+     * read grant is still valid.
+     */
+    fun openExternalFile(uri: android.net.Uri) {
+        pendingExternalFile = uri
+        if (isReady) consumePendingExternalFile()
+    }
+
+    private fun consumePendingExternalFile() {
+        val uri = pendingExternalFile ?: return
+        pendingExternalFile = null
+        viewModelScope.launch {
+            busyMessage = "Opening file…"
+            try {
+                val previous = currentProject
+                if (previous != null) persistDirty(previous)
+                val opened = withContext(Dispatchers.IO) { repository.importExternalFile(uri) }
+                refreshProjects()
+                activateProject(opened.project)
+                if (openFiles.none { it.relativePath == opened.file.relativePath }) {
+                    openFiles = openFiles + OpenFile(
+                        opened.file.relativePath,
+                        opened.file.name,
+                        opened.text,
+                        opened.text,
+                    )
+                }
+                activePath = opened.file.relativePath
+                busyMessage = null
+                message("Opened ${opened.file.name}.")
+            } catch (error: Exception) {
+                busyMessage = null
+                message(error.message ?: "Could not open that file.")
+            }
+        }
+    }
+
     fun copyWorldToProject(worldName: String) {
         val project = currentProject ?: return
         viewModelScope.launch {
@@ -309,21 +350,20 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
         }
     }
 
-    fun updateEditorContent(text: String) {
+    fun updateEditorContent(relativePath: String, text: String) {
         val project = currentProject ?: return
-        val path = activePath ?: return
-        if (openFiles.none { it.relativePath == path }) return
+        if (openFiles.none { it.relativePath == relativePath }) return
         openFiles = openFiles.map { file ->
-            if (file.relativePath == path) file.copy(content = text) else file
+            if (file.relativePath == relativePath) file.copy(content = text) else file
         }
         autosaveJob?.cancel()
         autosaveJob = viewModelScope.launch {
             delay(700)
             try {
                 withContext(Dispatchers.IO) {
-                    repository.writeText(project, path, text)
+                    repository.writeText(project, relativePath, text)
                 }
-                markSaved(path, text)
+                markSaved(relativePath, text)
             } catch (_: Exception) {
                 if (isActive) message("Autosave failed. Check the file name and try saving again.")
             }

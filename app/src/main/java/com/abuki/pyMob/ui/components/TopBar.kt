@@ -94,23 +94,27 @@ fun PyMobTopBar(
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val showWordmark = maxWidth >= 620.dp
-            val compactRun = maxWidth < 430.dp
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(62.dp)
-                    .padding(horizontal = 8.dp),
+                    .height(44.dp)
+                    .padding(horizontal = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showMenuButton) {
-                    IconButton(onClick = onOpenMenu) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Files", tint = InkSecondary)
+                    IconButton(onClick = onOpenMenu, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Filled.Menu,
+                            contentDescription = "Files",
+                            tint = InkSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
 
                 LogoMark(showWordmark)
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
 
                 Box(Modifier.weight(1f)) {
                     ProjectChip(
@@ -122,23 +126,27 @@ fun PyMobTopBar(
                         onExportProject = onExportProject,
                         onDeleteProject = onDeleteProject,
                         modifier = Modifier
-                            .widthIn(max = 320.dp)
+                            .widthIn(max = 300.dp)
                             .fillMaxWidth(),
                     )
                 }
 
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
 
                 if (canSave) {
-                    IconButton(onClick = onSave) {
-                        Icon(Icons.Filled.Save, contentDescription = "Save file", tint = Amber)
+                    IconButton(onClick = onSave, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Filled.Save,
+                            contentDescription = "Save file",
+                            tint = Amber,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
 
                 RunButton(
                     isRunning = isRunning,
                     enabled = isRunning || (canRun && !isBusy),
-                    compact = compactRun,
                     onRun = onRun,
                     onStop = onStop,
                 )
@@ -149,7 +157,7 @@ fun PyMobTopBar(
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp),
+                    .height(1.5.dp),
                 color = if (isRunning) Amber else InkMuted,
                 trackColor = Color.Transparent,
             )
@@ -168,21 +176,21 @@ fun PyMobTopBar(
 private fun LogoMark(showWordmark: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) { 
         if (showWordmark) {
-            Spacer(Modifier.width(9.dp))
+            Spacer(Modifier.width(7.dp))
             Column {
                 Text(
                     text = "PyMob",
                     color = Ink,
                     fontFamily = PlexSans,
-                    fontSize = 18.sp,
+                    fontSize = 16.sp,
                     letterSpacing = (-0.3).sp,
                 )
                 Text(
                     text = "PYTHON STUDIO",
                     color = InkFaint,
                     fontFamily = PlexMono,
-                    fontSize = 8.sp,
-                    letterSpacing = 1.4.sp,
+                    fontSize = 7.sp,
+                    letterSpacing = 1.2.sp,
                 )
             }
         }
@@ -206,26 +214,26 @@ private fun ProjectChip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
+                .height(30.dp)
                 .clip(shape)
                 .background(BlueprintSurfaceRaised)
                 .border(1.dp, BlueprintLine, shape)
                 .clickable { menuOpen = true }
-                .padding(start = 10.dp, end = 6.dp),
+                .padding(start = 8.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Icons.Filled.Folder,
                 contentDescription = null,
                 tint = Amber,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(14.dp),
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = project?.name ?: "No project",
                 color = Ink,
                 fontFamily = PlexSans,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -234,7 +242,7 @@ private fun ProjectChip(
                 Icons.Filled.ArrowDropDown,
                 contentDescription = "Switch project",
                 tint = InkMuted,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
 
@@ -320,7 +328,6 @@ private fun ProjectChip(
 private fun RunButton(
     isRunning: Boolean,
     enabled: Boolean,
-    compact: Boolean,
     onRun: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -335,36 +342,20 @@ private fun RunButton(
     Button(
         onClick = if (isRunning) onStop else onRun,
         enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(9.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = container,
             contentColor = content,
             disabledContainerColor = AmberDim.copy(alpha = 0.35f),
             disabledContentColor = InkSecondary.copy(alpha = 0.6f),
         ),
-        contentPadding = if (compact) {
-            PaddingValues(0.dp)
-        } else {
-            PaddingValues(horizontal = 13.dp, vertical = 0.dp)
-        },
-        modifier = if (compact) {
-            Modifier.size(38.dp)
-        } else {
-            Modifier.height(38.dp)
-        },
+        contentPadding = PaddingValues(0.dp),
+        modifier = Modifier.size(34.dp),
     ) {
         Icon(
             imageVector = if (isRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
             contentDescription = if (isRunning) "Stop" else "Run",
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(18.dp),
         )
-        if (!compact) {
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = if (isRunning) "Stop" else "Run",
-                fontFamily = PlexSans,
-                fontSize = 13.sp,
-            )
-        }
     }
 }
