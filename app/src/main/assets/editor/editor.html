@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>PyMob editor</title>
+<link rel="stylesheet" href="codemirror.min.css">
+<style>
+/* IBM Plex Mono, the same face the Compose chrome uses. */
+@font-face {
+  font-family: "PlexMono";
+  src: url("ibm-plex-mono.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+html, body {
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  background: #0A111C;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+#ed { height: 100%; }
+
+.CodeMirror {
+  height: 100%;
+  background: #0A111C;
+  color: #D8E4F2;
+  font-family: "PlexMono", ui-monospace, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.CodeMirror-gutters {
+  background: #0E1725;
+  border-right: 1px solid #1D2E46;
+}
+
+.CodeMirror-linenumber { color: #51677F; }
+
+.CodeMirror-cursor { border-left: 2px solid #FFB454; }
+
+.CodeMirror-selected { background: rgba(255, 180, 84, 0.26); }
+.CodeMirror-focused .CodeMirror-selected { background: rgba(255, 180, 84, 0.32); }
+
+.CodeMirror-matchingbracket {
+  color: #FFCB7B !important;
+  font-weight: 600;
+}
+.CodeMirror-nonmatchingbracket { color: #FF7B72 !important; }
+
+/* Thin overlay scrollbars so the code keeps the full width. */
+.CodeMirror-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.CodeMirror-scroll::-webkit-scrollbar-track { background: transparent; }
+.CodeMirror-scroll::-webkit-scrollbar-thumb {
+  background: #1D2E46;
+  border-radius: 3px;
+}
+.CodeMirror-scroll::-webkit-scrollbar-corner { background: transparent; }
+
+/* Token colours mirror ui/theme/Color.kt. */
+.cm-keyword   { color: #FFB454; }
+.cm-atom      { color: #FFD65C; }
+.cm-number    { color: #F2CC8F; }
+.cm-def       { color: #8FD0FF; }
+.cm-variable  { color: #D8E4F2; }
+.cm-variable-2{ color: #D8E4F2; }
+.cm-variable-3{ color: #C7A7FF; }
+.cm-property  { color: #8FD0FF; }
+.cm-operator  { color: #A3B5CA; }
+.cm-comment   { color: #617690; font-style: italic; }
+.cm-string    { color: #9ADBB5; }
+.cm-string-2  { color: #9ADBB5; }
+.cm-builtin   { color: #6CB6FF; }
+.cm-qualifier { color: #6CB6FF; }
+.cm-type      { color: #C7A7FF; }
+.cm-meta      { color: #58D6A6; }
+.cm-tag       { color: #FFB454; }
+.cm-attribute { color: #8FD0FF; }
+.cm-bracket   { color: #A3B5CA; }
+</style>
+</head>
+<body>
+<div id="ed"></div>
+<script src="codemirror.min.js"></script>
+<script src="python.min.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var bridge = window.PyMob;
+
+  var cm = CodeMirror(document.getElementById("ed"), {
+    value: "",
+    mode: "python",
+    lineNumbers: true,
+    lineWrapping: false,
+    indentUnit: 4,
+    tabSize: 4,
+    indentWithTabs: false,
+    viewportMargin: 10
+  });
+
+  /* WebView resolves `100%`/`100vh` against a zero-height viewport when the
+     page is parsed before the view is measured, so size the editor from the
+     live viewport instead and follow every resize (keyboard, panel toggles). */
+  function fit() {
+    var height = window.innerHeight;
+    if (!height) return;
+    document.documentElement.style.height = height + "px";
+    document.body.style.height = height + "px";
+    document.getElementById("ed").style.height = height + "px";
+    cm.refresh();
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  /* Swapping in a whole document must not look like a user edit. */
+  var applying = false;
+  var parts = [];
+  var expected = -1;
+  var received = 0;
+  var applyRequested = false;
+
+  function maybeApply() {
+    if (!applyRequested || expected < 0 || received < expected) return;
+    var doc = parts.join("");
+    parts = [];
+    expected = -1;
+    received = 0;
+    applyRequested = false;
+    applying = true;
+    try {
+      cm.setValue(doc);
+      cm.clearHistory();
+      cm.setCursor({line: 0, ch: 0});
+      cm.scrollTo(0, 0);
+    } finally {
+      applying = false;
+    }
+    if (bridge) bridge.onDocApplied();
+  }
+
+  cm.on("change", function (doc, change) {
+    if (applying || !bridge) return;
+    var start = doc.indexFromPos(change.from);
+    var end = start + change.removed.join("\n").length;
+    bridge.onChange(start, end, change.text.join("\n"));
+  });
+
+  cm.on("cursorActivity", function () {
+    if (!bridge) return;
+    var cursor = cm.getCursor();
+    bridge.onCursor(cursor.line + 1, cursor.ch + 1);
+  });
+
+  /* Called from Kotlin. Each part is index-tagged so the assembly is safe even
+     if the runtime were ever to reorder the queued evaluations. */
+  window.__docBegin = function (count) {
+    parts = [];
+    received = 0;
+    expected = count;
+    applyRequested = false;
+  };
+  window.__docPush = function (index, text) {
+    parts[index] = text;
+    received += 1;
+    maybeApply();
+  };
+  window.__docApply = function () {
+    applyRequested = true;
+    maybeApply();
+  };
+  window.__docGet = function () {
+    return cm.getValue();
+  };
+  window.__focus = function () {
+    cm.focus();
+  };
+  window.__blur = function () {
+    var field = cm.getInputField();
+    if (field && field.blur) field.blur();
+    if (document.activeElement && document.activeElement.blur) {
+      document.activeElement.blur();
+    }
+  };
+
+  if (bridge) bridge.onReady();
+
+  /* A second sizing pass covers the case where the view was still being
+     measured when the page loaded. */
+  setTimeout(fit, 800);
+})();
+</script>
+</body>
+</html>
