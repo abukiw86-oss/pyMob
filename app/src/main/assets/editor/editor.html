@@ -54,7 +54,13 @@ html, body {
 }
 .CodeMirror-nonmatchingbracket { color: #FF7B72 !important; }
 
-/* Thin overlay scrollbars so the code keeps the full width. */
+/* Thin overlay scrollbars so the code keeps the full width. The editor pans
+   freely in both directions on touch; line wrapping stays off. */
+.CodeMirror-scroll {
+  overflow: auto !important;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+}
 .CodeMirror-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
 .CodeMirror-scroll::-webkit-scrollbar-track { background: transparent; }
 .CodeMirror-scroll::-webkit-scrollbar-thumb {
@@ -180,6 +186,14 @@ html, body {
     return cm.getValue();
   };
   window.__focus = function () {
+    cm.focus();
+  };
+  window.__undo = function () {
+    cm.undo();
+    cm.focus();
+  };
+  window.__redo = function () {
+    cm.redo();
     cm.focus();
   };
   window.__blur = function () {
