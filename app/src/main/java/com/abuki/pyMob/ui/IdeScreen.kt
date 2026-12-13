@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,6 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,12 +91,14 @@ import com.abuki.pyMob.ui.dialogs.ImageViewerDialog
 import com.abuki.pyMob.ui.dialogs.TextPromptDialog
 import com.abuki.pyMob.ui.dialogs.WorldLibraryDialog
 import com.abuki.pyMob.ui.editor.CodeEditor
+import com.abuki.pyMob.ui.editor.EditorHandle
 import com.abuki.pyMob.ui.theme.Amber
 import com.abuki.pyMob.ui.theme.AmberDim
 import com.abuki.pyMob.ui.theme.BlueprintBackground
 import com.abuki.pyMob.ui.theme.BlueprintLine
 import com.abuki.pyMob.ui.theme.BlueprintLineSoft
 import com.abuki.pyMob.ui.theme.BlueprintSurface
+import com.abuki.pyMob.ui.theme.BlueprintSurfaceRaised
 import com.abuki.pyMob.ui.theme.BlueprintSurfaceHover
 import com.abuki.pyMob.ui.theme.Coral
 import com.abuki.pyMob.ui.theme.Ink
@@ -103,12 +111,31 @@ import com.abuki.pyMob.ui.theme.PlexSans
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IdeScreen(viewModel: IdeViewModel) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val lifecycleOwner = LocalLifecycleOwner.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val editorHandle = remember { EditorHandle() }
+
+    val dismissEditorFocus = {
+        editorHandle.blurEditor()
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    val runAction = {
+        editorHandle.flushNow()
+        dismissEditorFocus()
+        viewModel.run()
+    }
+    val saveAction = {
+        editorHandle.flushNow()
+        viewModel.saveCurrent()
+    }
 
     var showNewProject by remember { mutableStateOf(false) }
     var showNewFile by remember { mutableStateOf(false) }
@@ -138,6 +165,7 @@ fun IdeScreen(viewModel: IdeViewModel) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                editorHandle.flushNow()
                 viewModel.flushSaves()
             }
         }
@@ -169,6 +197,10 @@ fun IdeScreen(viewModel: IdeViewModel) {
             .background(BlueprintBackground),
     ) {
         val wide = maxWidth >= 900.dp
+        val landscape = maxWidth > maxHeight
+        // With the soft keyboard open in landscape there is barely room for
+        // the code. Hide every bar and let the editor own the screen.
+        val minimalChrome = landscape && WindowInsets.isImeVisible
 
         ModalNavigationDrawer(
             drawerState = drawerState,
@@ -215,24 +247,26 @@ fun IdeScreen(viewModel: IdeViewModel) {
                 modifier = Modifier.fillMaxSize(),
                 containerColor = BlueprintBackground,
                 topBar = {
-                    PyMobTopBar(
-                        project = viewModel.currentProject,
-                        projects = viewModel.projects,
-                        isRunning = viewModel.isRunning,
-                        isBusy = viewModel.busyMessage != null,
-                        canRun = activeFile?.isPython == true,
-                        canSave = activeFile?.isDirty == true,
-                        showMenuButton = !wide,
-                        onOpenMenu = { scope.launch { drawerState.open() } },
-                        onSelectProject = viewModel::selectProject,
-                        onNewProject = { showNewProject = true },
-                        onImportProject = { importLauncher.launch(null) },
-                        onExportProject = { exportLauncher.launch(null) },
-                        onDeleteProject = { confirmDeleteProject = true },
-                        onSave = viewModel::saveCurrent,
-                        onRun = viewModel::run,
-                        onStop = viewModel::stop,
-                    )
+                    if (!minimalChrome) {
+                        PyMobTopBar(
+                            project = viewModel.currentProject,
+                            projects = viewModel.projects,
+                            isRunning = viewModel.isRunning,
+                            isBusy = viewModel.busyMessage != null,
+                            canRun = activeFile?.isPython == true,
+                            canSave = activeFile?.isDirty == true,
+                            showMenuButton = !wide,
+                            onOpenMenu = { scope.launch { drawerState.open() } },
+                            onSelectProject = viewModel::selectProject,
+                            onNewProject = { showNewProject = true },
+                            onImportProject = { importLauncher.launch(null) },
+                            onExportProject = { exportLauncher.launch(null) },
+                            onDeleteProject = { confirmDeleteProject = true },
+                            onSave = saveAction,
+                            onRun = runAction,
+                            onStop = viewModel::stop,
+                        )
+                    }
                 },
                 snackbarHost = {
                     SnackbarHost(snackbarHostState) { data ->
@@ -288,6 +322,8 @@ fun IdeScreen(viewModel: IdeViewModel) {
                                 scene = viewModel.scene,
                                 selectedOutput = viewModel.selectedOutput,
                                 exitCode = viewModel.exitCode,
+                                hideChrome = minimalChrome,
+                                editorHandle = editorHandle,
                                 onSelectFile = viewModel::openFile,
                                 onCloseFile = viewModel::closeFile,
                                 onTextChange = viewModel::updateEditorContent,
@@ -300,14 +336,16 @@ fun IdeScreen(viewModel: IdeViewModel) {
                             )
                         }
                     }
-                    StatusBar(
-                        isRunning = viewModel.isRunning,
-                        busyMessage = viewModel.busyMessage,
-                        exitCode = viewModel.exitCode,
-                        isDirty = activeFile?.isDirty == true,
-                        line = viewModel.cursorLine,
-                        column = viewModel.cursorColumn,
-                    )
+                    if (!minimalChrome) {
+                        StatusBar(
+                            isRunning = viewModel.isRunning,
+                            busyMessage = viewModel.busyMessage,
+                            exitCode = viewModel.exitCode,
+                            isDirty = activeFile?.isDirty == true,
+                            line = viewModel.cursorLine,
+                            column = viewModel.cursorColumn,
+                        )
+                    }
                 }
             }
         }
@@ -426,9 +464,11 @@ private fun EditorWorkspace(
     scene: SceneSnapshot?,
     selectedOutput: OutputTab,
     exitCode: Int?,
+    hideChrome: Boolean,
+    editorHandle: EditorHandle,
     onSelectFile: (ProjectFile) -> Unit,
     onCloseFile: (String) -> Unit,
-    onTextChange: (String) -> Unit,
+    onTextChange: (String, String) -> Unit,
     onCursorChange: (line: Int, column: Int) -> Unit,
     onSelectOutput: (OutputTab) -> Unit,
     onClearConsole: () -> Unit,
@@ -444,8 +484,14 @@ private fun EditorWorkspace(
     BoxWithConstraints(modifier.fillMaxSize()) {
         val horizontal = maxWidth >= 700.dp && maxWidth > maxHeight * 1.15f
         var outputFraction by rememberSaveable { mutableFloatStateOf(0.36f) }
+        var outputVisible by rememberSaveable { mutableStateOf(true) }
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        LaunchedEffect(isRunning) {
+            if (isRunning) outputVisible = true
+        }
+        val showOutput = outputVisible && !hideChrome
 
         val divider: @Composable () -> Unit = {
             SplitDivider(
@@ -458,36 +504,45 @@ private fun EditorWorkspace(
             )
         }
 
+        // EditorPane always sits at the same position in the composition.
+        // Toggling the output panel and hiding the chrome for the IME only
+        // changes what is drawn next to it, so the editor keeps its scroll
+        // position, undo history and document instead of being rebuilt.
         if (horizontal) {
             Row(Modifier.fillMaxSize()) {
                 EditorPane(
                     openFiles = openFiles,
                     activeFile = activeFile,
                     activePath = activePath,
+                    hideChrome = hideChrome,
+                    editorHandle = editorHandle,
                     onSelectFile = onSelectFile,
                     onCloseFile = onCloseFile,
                     onTextChange = onTextChange,
                     onCursorChange = onCursorChange,
                     onNewFile = onNewFile,
                     modifier = Modifier
-                        .weight(1f - outputFraction)
+                        .weight(if (showOutput) 1f - outputFraction else 1f)
                         .fillMaxHeight(),
                 )
-                divider()
-                OutputPanel(
-                    console = console,
-                    scene = scene,
-                    selectedTab = selectedOutput,
-                    isRunning = isRunning,
-                    exitCode = exitCode,
-                    activeFileName = activeFile.name,
-                    onSelectTab = onSelectOutput,
-                    onClearConsole = onClearConsole,
-                    onOpenWorlds = onOpenWorlds,
-                    modifier = Modifier
-                        .weight(outputFraction)
-                        .fillMaxHeight(),
-                )
+                if (showOutput) {
+                    divider()
+                    OutputPanel(
+                        console = console,
+                        scene = scene,
+                        selectedTab = selectedOutput,
+                        isRunning = isRunning,
+                        exitCode = exitCode,
+                        activeFileName = activeFile.name,
+                        onSelectTab = onSelectOutput,
+                        onClearConsole = onClearConsole,
+                        onOpenWorlds = onOpenWorlds,
+                        onClose = { outputVisible = false },
+                        modifier = Modifier
+                            .weight(outputFraction)
+                            .fillMaxHeight(),
+                    )
+                }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -495,32 +550,85 @@ private fun EditorWorkspace(
                     openFiles = openFiles,
                     activeFile = activeFile,
                     activePath = activePath,
+                    hideChrome = hideChrome,
+                    editorHandle = editorHandle,
                     onSelectFile = onSelectFile,
                     onCloseFile = onCloseFile,
                     onTextChange = onTextChange,
                     onCursorChange = onCursorChange,
                     onNewFile = onNewFile,
                     modifier = Modifier
-                        .weight(1f - outputFraction)
+                        .weight(if (showOutput) 1f - outputFraction else 1f)
                         .fillMaxWidth(),
                 )
-                divider()
-                OutputPanel(
-                    console = console,
-                    scene = scene,
-                    selectedTab = selectedOutput,
-                    isRunning = isRunning,
-                    exitCode = exitCode,
-                    activeFileName = activeFile.name,
-                    onSelectTab = onSelectOutput,
-                    onClearConsole = onClearConsole,
-                    onOpenWorlds = onOpenWorlds,
-                    modifier = Modifier
-                        .weight(outputFraction)
-                        .fillMaxWidth(),
-                )
+                if (showOutput) {
+                    divider()
+                    OutputPanel(
+                        console = console,
+                        scene = scene,
+                        selectedTab = selectedOutput,
+                        isRunning = isRunning,
+                        exitCode = exitCode,
+                        activeFileName = activeFile.name,
+                        onSelectTab = onSelectOutput,
+                        onClearConsole = onClearConsole,
+                        onOpenWorlds = onOpenWorlds,
+                        onClose = { outputVisible = false },
+                        modifier = Modifier
+                            .weight(outputFraction)
+                            .fillMaxWidth(),
+                    )
+                }
             }
         }
+
+        if (!showOutput && !hideChrome) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PanelOverlayButton(
+                    icon = Icons.Filled.Terminal,
+                    description = "Open console",
+                ) {
+                    outputVisible = true
+                    onSelectOutput(OutputTab.CONSOLE)
+                }
+                PanelOverlayButton(
+                    icon = Icons.Filled.Public,
+                    description = "Open world",
+                ) {
+                    outputVisible = true
+                    onSelectOutput(OutputTab.WORLD)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelOverlayButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(BlueprintSurfaceRaised)
+            .border(1.dp, BlueprintLine, RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = Amber,
+            modifier = Modifier.size(19.dp),
+        )
     }
 }
 
@@ -529,29 +637,34 @@ private fun EditorPane(
     openFiles: List<OpenFile>,
     activeFile: OpenFile,
     activePath: String?,
+    hideChrome: Boolean,
+    editorHandle: EditorHandle,
     onSelectFile: (ProjectFile) -> Unit,
     onCloseFile: (String) -> Unit,
-    onTextChange: (String) -> Unit,
+    onTextChange: (String, String) -> Unit,
     onCursorChange: (line: Int, column: Int) -> Unit,
     onNewFile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.background(BlueprintBackground)) {
-        FileTabs(
-            openFiles = openFiles,
-            activePath = activePath,
-            onSelectFile = onSelectFile,
-            onCloseFile = onCloseFile,
-            onNewFile = onNewFile,
-        )
-        HorizontalDivider(color = BlueprintLine)
-        PathStrip(activeFile)
-        HorizontalDivider(color = BlueprintLineSoft)
+        if (!hideChrome) {
+            FileTabs(
+                openFiles = openFiles,
+                activePath = activePath,
+                onSelectFile = onSelectFile,
+                onCloseFile = onCloseFile,
+                onNewFile = onNewFile,
+            )
+            HorizontalDivider(color = BlueprintLine)
+            PathStrip(activeFile)
+            HorizontalDivider(color = BlueprintLineSoft)
+        }
         CodeEditor(
             path = activeFile.relativePath,
             initialText = activeFile.content,
             onTextChange = onTextChange,
             onCursorChange = onCursorChange,
+            handle = editorHandle,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -570,7 +683,7 @@ private fun FileTabs(
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .height(39.dp)
+            .height(31.dp)
             .background(BlueprintSurface),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -583,12 +696,12 @@ private fun FileTabs(
             )
         }
         item {
-            IconButton(onClick = onNewFile, modifier = Modifier.size(39.dp)) {
+            IconButton(onClick = onNewFile, modifier = Modifier.size(31.dp)) {
                 Icon(
                     Icons.Filled.Add,
                     contentDescription = "New file",
                     tint = InkMuted,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
@@ -604,7 +717,7 @@ private fun FileTab(
 ) {
     Column(
         modifier = Modifier
-            .widthIn(min = 96.dp, max = 190.dp)
+            .widthIn(min = 72.dp, max = 172.dp)
             .fillMaxHeight()
             .background(if (active) BlueprintBackground else Color.Transparent)
             .clickable(onClick = onClick),
@@ -618,34 +731,34 @@ private fun FileTab(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 11.dp, end = 2.dp),
+                .padding(start = 9.dp, end = 1.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = file.name,
                 color = if (active) Ink else InkMuted,
                 fontFamily = PlexMono,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 138.dp),
+                modifier = Modifier.widthIn(max = 128.dp),
             )
             if (file.isDirty) {
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(4.dp))
                 Box(
                     Modifier
-                        .size(5.dp)
+                        .size(4.dp)
                         .clip(CircleShape)
                         .background(Amber),
                 )
             }
-            Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+            Spacer(Modifier.width(2.dp))
+            IconButton(onClick = onClose, modifier = Modifier.size(22.dp)) {
                 Icon(
                     Icons.Filled.Close,
                     contentDescription = "Close ${file.name}",
                     tint = if (active) InkMuted else InkFaint,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(12.dp),
                 )
             }
         }
@@ -657,16 +770,16 @@ private fun PathStrip(file: OpenFile) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(24.dp)
+            .height(20.dp)
             .background(BlueprintBackground)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = file.relativePath,
             color = InkFaint,
             fontFamily = PlexMono,
-            fontSize = 9.5.sp,
+            fontSize = 8.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -675,8 +788,8 @@ private fun PathStrip(file: OpenFile) {
             text = if (file.isDirty) "UNSAVED" else "SAVED",
             color = if (file.isDirty) Amber else InkFaint,
             fontFamily = PlexMono,
-            fontSize = 8.sp,
-            letterSpacing = 0.7.sp,
+            fontSize = 7.sp,
+            letterSpacing = 0.6.sp,
         )
     }
 }
@@ -860,32 +973,32 @@ private fun StatusBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(25.dp)
+                .height(20.dp)
                 .background(BlueprintSurface)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
-                    .size(5.dp)
+                    .size(4.dp)
                     .clip(CircleShape)
                     .background(color),
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
                 text = label,
                 color = color,
                 fontFamily = PlexMono,
-                fontSize = 8.5.sp,
-                letterSpacing = 0.7.sp,
+                fontSize = 7.5.sp,
+                letterSpacing = 0.6.sp,
             )
             if (busyMessage != null) {
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(7.dp))
                 Text(
                     text = busyMessage,
                     color = InkFaint,
                     fontFamily = PlexSans,
-                    fontSize = 9.5.sp,
+                    fontSize = 8.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -898,23 +1011,23 @@ private fun StatusBar(
                     text = "UNSAVED",
                     color = Amber,
                     fontFamily = PlexMono,
-                    fontSize = 8.sp,
-                    letterSpacing = 0.6.sp,
+                    fontSize = 7.sp,
+                    letterSpacing = 0.5.sp,
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
             }
             Text(
                 text = "Ln $line, Col $column",
                 color = InkMuted,
                 fontFamily = PlexMono,
-                fontSize = 8.5.sp,
+                fontSize = 7.5.sp,
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = "PY 3.11",
                 color = InkFaint,
                 fontFamily = PlexMono,
-                fontSize = 8.5.sp,
+                fontSize = 7.5.sp,
                 letterSpacing = 0.4.sp,
             )
         }

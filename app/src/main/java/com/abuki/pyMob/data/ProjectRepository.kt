@@ -3,10 +3,12 @@ package com.abuki.pyMob.data
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.abuki.pyMob.model.FileNode
 import com.abuki.pyMob.model.ProjectFile
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -17,6 +19,12 @@ data class ProjectInfo(
 ) {
     val path: String get() = directory.absolutePath
 }
+
+data class ExternalFileOpen(
+    val project: ProjectInfo,
+    val file: ProjectFile,
+    val text: String,
+)
 
 class ProjectRepository(private val context: Context) {
     private val projectsRoot = File(context.filesDir, "projects")
@@ -195,6 +203,91 @@ class ProjectRepository(private val context: Context) {
         target.parentFile?.mkdirs()
         source.copyTo(target, overwrite = true)
         return ProjectFile("worlds/$worldName", worldName)
+    }
+
+    /**
+     * Copies a `.py` file opened from a file manager or another app into a
+     * dedicated local project. Android gives us a one-shot read grant for the
+     * content URI, so the bytes are copied immediately and the student keeps
+     * editing a normal project file afterwards.
+     */
+    fun importExternalFile(uri: Uri): ExternalFileOpen {
+        val displayName = queryDisplayName(uri) ?: "opened.py"
+        val text = readExternalText(uri)
+        val project = listProjects().firstOrNull { it.name == EXTERNAL_PROJECT_NAME }
+            ?: createProjectDirectory(EXTERNAL_PROJECT_NAME)
+        val fileName = uniqueFileName(project.directory, sanitizeFileName(displayName))
+        val target = File(project.directory, fileName)
+        target.writeText(text, Charsets.UTF_8)
+        project.directory.setLastModified(System.currentTimeMillis())
+        return ExternalFileOpen(project, ProjectFile(fileName, target.name), text)
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        if (uri.scheme == "file") return uri.lastPathSegment
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readExternalText(uri: Uri): String {
+        val stream = context.contentResolver.openInputStream(uri)
+            ?: throw IOException("That file could not be opened.")
+        stream.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > MAX_TEXT_BYTES) {
+                    throw IOException("That file is larger than the 2 MB editor limit.")
+                }
+                output.write(buffer, 0, read)
+            }
+            val bytes = output.toByteArray()
+            if (bytes.any { it == 0.toByte() }) {
+                throw IOException("That file is not a text file.")
+            }
+            return bytes.toString(Charsets.UTF_8)
+        }
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|]"), "-")
+            .trim('.', ' ')
+            .ifBlank { "opened.py" }
+        val withExtension = if (cleaned.contains('.')) cleaned else "$cleaned.py"
+        return withExtension.take(96)
+    }
+
+    private fun uniqueFileName(root: File, name: String): String {
+        if (!File(root, name).exists()) return name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val extension = if (dot > 0) name.substring(dot) else ""
+        var suffix = 2
+        while (true) {
+            val candidate = "$base $suffix$extension"
+            if (!File(root, candidate).exists()) return candidate
+            suffix += 1
+        }
     }
 
     private fun extractBundledWorlds() {
@@ -387,6 +480,7 @@ class ProjectRepository(private val context: Context) {
 
     companion object {
         private const val KEY_LAST_PROJECT = "last_project"
+        private const val EXTERNAL_PROJECT_NAME = "Opened Files"
         private const val MAX_TEXT_BYTES = 2L * 1024 * 1024
         private const val MAX_IMPORTED_FILES = 3000
         private const val MAX_IMPORTED_FILE_BYTES = 20L * 1024 * 1024
