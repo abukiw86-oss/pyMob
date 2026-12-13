@@ -40,6 +40,14 @@ class EditorHandle {
     fun blurEditor() {
         blur?.invoke()
     }
+
+    fun undo() {
+        owner?.undo()
+    }
+
+    fun redo() {
+        owner?.redo()
+    }
 }
 
 @Composable
@@ -47,6 +55,7 @@ fun CodeEditor(
     path: String,
     initialText: String,
     onTextChange: (path: String, text: String) -> Unit,
+    onModified: (path: String) -> Unit,
     onCursorChange: (line: Int, column: Int) -> Unit,
     handle: EditorHandle,
     modifier: Modifier = Modifier,
@@ -54,6 +63,7 @@ fun CodeEditor(
     // The WebView is created once and outlives these lambdas, so it reaches the
     // current callbacks through remembered state instead of capturing copies.
     val textChange = rememberUpdatedState(onTextChange)
+    val modified = rememberUpdatedState(onModified)
     val cursorChange = rememberUpdatedState(onCursorChange)
 
     AndroidView(
@@ -61,6 +71,7 @@ fun CodeEditor(
             CodeMirrorEditor(
                 context = ctx,
                 onTextChange = { line, text -> textChange.value(line, text) },
+                onModified = { line -> modified.value(line) },
                 onCursorChange = { line, column -> cursorChange.value(line, column) },
                 handle = handle,
             )
@@ -84,13 +95,15 @@ fun CodeEditor(
  *  - Kotlin -> JS as chunked `evaluateJavascript` calls, because no single
  *    message should carry a multi-megabyte document;
  *  - JS -> Kotlin as incremental diffs, applied to a [StringBuilder] mirror.
- *    The mirror is what [flushNow] pushes into the ViewModel, so autosave, Run
- *    and Save never observe a stale buffer.
+ *    Only a tiny "modified" signal travels while typing; [flushNow] publishes
+ *    the full text when the student saves or runs, so Run and Save never
+ *    observe a stale buffer.
  */
 @SuppressLint("ViewConstructor")
 internal class CodeMirrorEditor(
     context: Context,
     private val onTextChange: (path: String, text: String) -> Unit,
+    private val onModified: (path: String) -> Unit,
     private val onCursorChange: (line: Int, column: Int) -> Unit,
     private val handle: EditorHandle,
 ) : WebView(context) {
@@ -118,8 +131,10 @@ internal class CodeMirrorEditor(
     private var resyncInFlight = false
     private var dirty = false
 
+    /** True once the current dirty buffer has been reported to the UI. */
+    private var modifiedNotified = false
+
     private val queued = ArrayDeque<String>()
-    private val syncRunnable = Runnable { pushNow() }
 
     init {
         settings.javaScriptEnabled = true
@@ -164,9 +179,21 @@ internal class CodeMirrorEditor(
         loadDoc(path, text)
     }
 
-    /** Publishes the mirrored buffer immediately instead of waiting for the debounce. */
+    /** Publishes the mirrored buffer on demand (Save, Run, tab close, background). */
     fun flushNow() {
         pushNow()
+    }
+
+    fun undo() {
+        if (released) return
+        eval("$JS.__undo()")
+        requestFocus()
+    }
+
+    fun redo() {
+        if (released) return
+        eval("$JS.__redo()")
+        requestFocus()
     }
 
     fun release() {
@@ -195,6 +222,7 @@ internal class CodeMirrorEditor(
         mirror.setLength(0)
         mirror.append(text)
         dirty = false
+        modifiedNotified = false
         loading = true
         needsResync = false
         val chunks = splitForJs(text)
@@ -223,7 +251,10 @@ internal class CodeMirrorEditor(
         }
         mirror.replace(from, to, text)
         dirty = true
-        scheduleSync()
+        if (!modifiedNotified) {
+            modifiedNotified = true
+            loadedPath?.let(onModified)
+        }
     }
 
     private fun handleDocApplied() {
@@ -243,16 +274,11 @@ internal class CodeMirrorEditor(
         }
     }
 
-    private fun scheduleSync() {
-        mainHandler.removeCallbacks(syncRunnable)
-        mainHandler.postDelayed(syncRunnable, TEXT_SYNC_DELAY_MS)
-    }
-
     private fun pushNow() {
-        mainHandler.removeCallbacks(syncRunnable)
         val path = loadedPath
         if (released || path == null || !dirty) return
         dirty = false
+        modifiedNotified = false
         val text = mirror.toString()
         lastPushed = text
         onTextChange(path, text)
@@ -338,7 +364,6 @@ internal class CodeMirrorEditor(
         const val JS_INTERFACE = "PyMob"
         const val JS = "window"
         const val CHUNK_CHARS = 100_000
-        const val TEXT_SYNC_DELAY_MS = 250L
         val BACKGROUND = 0xFF0A111C.toInt()
     }
 }

@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
@@ -75,6 +77,7 @@ fun PyMobTopBar(
     isBusy: Boolean,
     canRun: Boolean,
     canSave: Boolean,
+    isDirty: Boolean,
     showMenuButton: Boolean,
     onOpenMenu: () -> Unit,
     onSelectProject: (ProjectInfo) -> Unit,
@@ -82,6 +85,8 @@ fun PyMobTopBar(
     onImportProject: () -> Unit,
     onExportProject: () -> Unit,
     onDeleteProject: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onSave: () -> Unit,
     onRun: () -> Unit,
     onStop: () -> Unit,
@@ -134,11 +139,27 @@ fun PyMobTopBar(
                 Spacer(Modifier.width(4.dp))
 
                 if (canSave) {
+                    IconButton(onClick = onUndo, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Undo",
+                            tint = InkSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(onClick = onRedo, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "Redo",
+                            tint = InkSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                     IconButton(onClick = onSave, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Filled.Save,
                             contentDescription = "Save file",
-                            tint = Amber,
+                            tint = if (isDirty) Amber else InkMuted,
                             modifier = Modifier.size(18.dp),
                         )
                     }
