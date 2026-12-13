@@ -22,10 +22,7 @@ import com.abuki.pyMob.model.ProjectFile
 import com.abuki.pyMob.model.SceneParser
 import com.abuki.pyMob.model.SceneSnapshot
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -39,6 +36,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     var currentProject by mutableStateOf<ProjectInfo?>(null)
         private set
     var files by mutableStateOf<List<ProjectFile>>(emptyList())
+        private set
+    var directories by mutableStateOf<List<String>>(emptyList())
         private set
     var worlds by mutableStateOf<List<String>>(emptyList())
         private set
@@ -69,11 +68,18 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     var cursorColumn by mutableStateOf(1)
         private set
 
+    /**
+     * Files whose editor buffer differs from the last flushed copy. The
+     * editor no longer pushes after every pause, so this set carries the
+     * "unsaved" dot until Save or Run publishes the text.
+     */
+    var editedPaths by mutableStateOf<Set<String>>(emptySet())
+        private set
+
     val messages = Channel<String>(Channel.BUFFERED)
 
     private var nextConsoleId = 1L
     private val dialogQueue = ArrayDeque<BridgeDialogRequest>()
-    private var autosaveJob: Job? = null
     private var sceneAutoShown = false
     private var outputManuallySelected = false
     private val sceneChannel = Channel<String>(Channel.CONFLATED)
@@ -116,16 +122,18 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
                 val remembered = repository.lastProjectName()
                 val project = allProjects.firstOrNull { it.name == remembered } ?: allProjects.firstOrNull()
                 val projectFiles = project?.let(repository::listFiles) ?: emptyList()
+                val projectDirectories = project?.let(repository::listDirectories) ?: emptyList()
                 val initial = project?.let { current ->
                     projectFiles.firstOrNull { it.isPython }?.let { file ->
                         repository.readText(current, file.relativePath)?.let { text -> file to text }
                     }
                 }
-                LoadedState(allProjects, project, projectFiles, repository.worldNames(), initial)
+                LoadedState(allProjects, project, projectFiles, projectDirectories, repository.worldNames(), initial)
             }
             projects = loaded.projects
             currentProject = loaded.project
             files = loaded.files
+            directories = loaded.directories
             worlds = loaded.worlds
             loaded.project?.let { repository.rememberProject(it) }
             loaded.initial?.let { (file, text) ->
@@ -137,7 +145,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
         }
     }
 
-    fun fileTree(): List<FileNode> = repository.buildFileTree(files)
+    fun fileTree(): List<FileNode> = repository.buildFileTree(files, directories)
 
     // ------------------------------------------------------------------
     // Project lifecycle
@@ -152,19 +160,21 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
             }
             val loaded = withContext(Dispatchers.IO) {
                 val projectFiles = repository.listFiles(project)
+                val projectDirectories = repository.listDirectories(project)
                 val initial = projectFiles.firstOrNull { it.isPython }?.let { file ->
                     repository.readText(project, file.relativePath)?.let { text -> file to text }
                 }
-                Triple(projectFiles, initial, repository.worldNames())
+                ProjectContent(projectFiles, projectDirectories, repository.worldNames(), initial)
             }
             repository.rememberProject(project)
             currentProject = project
-            files = loaded.first
-            worlds = loaded.third
+            files = loaded.files
+            directories = loaded.directories
+            worlds = loaded.worlds
             openFiles = emptyList()
             activePath = null
             resetRunUi()
-            loaded.second?.let { (file, text) ->
+            loaded.initial?.let { (file, text) ->
                 openFiles = listOf(OpenFile(file.relativePath, file.name, text, text))
                 activePath = file.relativePath
             }
@@ -178,6 +188,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
             busyMessage = "Creating project…"
             try {
                 val project = withContext(Dispatchers.IO) { repository.createProject(name) }
+                currentProject?.let { persistDirty(it) }
                 refreshProjects()
                 busyMessage = null
                 activateProject(project)
@@ -223,6 +234,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
                 val project = withContext(Dispatchers.IO) {
                     repository.importProject(uri, null)
                 }
+                currentProject?.let { persistDirty(it) }
                 refreshProjects()
                 busyMessage = null
                 activateProject(project)
@@ -340,10 +352,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
                     // Leave the existing saved copy in place if the write fails.
                 }
             }
-            if (activePath == relativePath) {
-                autosaveJob?.cancel()
-            }
             openFiles = openFiles.filterNot { it.relativePath == relativePath }
+            editedPaths = editedPaths - relativePath
             if (activePath == relativePath) {
                 activePath = openFiles.lastOrNull()?.relativePath
             }
@@ -351,22 +361,22 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     }
 
     fun updateEditorContent(relativePath: String, text: String) {
-        val project = currentProject ?: return
         if (openFiles.none { it.relativePath == relativePath }) return
+        val unchanged = openFiles.firstOrNull { it.relativePath == relativePath }?.content == text
+        if (unchanged) return
         openFiles = openFiles.map { file ->
             if (file.relativePath == relativePath) file.copy(content = text) else file
         }
-        autosaveJob?.cancel()
-        autosaveJob = viewModelScope.launch {
-            delay(700)
-            try {
-                withContext(Dispatchers.IO) {
-                    repository.writeText(project, relativePath, text)
-                }
-                markSaved(relativePath, text)
-            } catch (_: Exception) {
-                if (isActive) message("Autosave failed. Check the file name and try saving again.")
-            }
+    }
+
+    /**
+     * Signals that the editor buffer differs from what the ViewModel holds.
+     * Only a path is sent, never the document, so typing stays cheap until the
+     * student taps Save (or Run/leaves the app, which flush the buffer).
+     */
+    fun markEditorModified(relativePath: String) {
+        if (relativePath !in editedPaths) {
+            editedPaths = editedPaths + relativePath
         }
     }
 
@@ -412,7 +422,6 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     fun renameFile(file: ProjectFile, newRelativePath: String) {
         val project = currentProject ?: return
         viewModelScope.launch {
-            autosaveJob?.cancel()
             try {
                 val renamed = withContext(Dispatchers.IO) {
                     repository.renameFile(project, file, newRelativePath)
@@ -434,6 +443,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
                         markSaved(renamed.relativePath, opened.content)
                     }
                 }
+                editedPaths = editedPaths - file.relativePath
                 refreshFiles()
                 message("Renamed to ${renamed.name}.")
             } catch (error: Exception) {
@@ -445,7 +455,6 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     fun deleteFile(file: ProjectFile) {
         val project = currentProject ?: return
         viewModelScope.launch {
-            autosaveJob?.cancel()
             try {
                 withContext(Dispatchers.IO) { repository.deleteFile(project, file) }
                 if (openFiles.any { it.relativePath == file.relativePath }) {
@@ -454,6 +463,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
                         activePath = openFiles.lastOrNull()?.relativePath
                     }
                 }
+                editedPaths = editedPaths - file.relativePath
                 refreshFiles()
                 message("Deleted ${file.name}.")
             } catch (error: Exception) {
@@ -604,19 +614,21 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     private suspend fun activateProject(project: ProjectInfo) {
         val loaded = withContext(Dispatchers.IO) {
             val projectFiles = repository.listFiles(project)
+            val projectDirectories = repository.listDirectories(project)
             val initial = projectFiles.firstOrNull { it.isPython }?.let { file ->
                 repository.readText(project, file.relativePath)?.let { text -> file to text }
             }
-            Triple(projectFiles, initial, repository.worldNames())
+            ProjectContent(projectFiles, projectDirectories, repository.worldNames(), initial)
         }
         repository.rememberProject(project)
         currentProject = project
-        files = loaded.first
-        worlds = loaded.third
+        files = loaded.files
+        directories = loaded.directories
+        worlds = loaded.worlds
         openFiles = emptyList()
         activePath = null
         resetRunUi()
-        loaded.second?.let { (file, text) ->
+        loaded.initial?.let { (file, text) ->
             openFiles = listOf(OpenFile(file.relativePath, file.name, text, text))
             activePath = file.relativePath
         }
@@ -628,7 +640,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
 
     private suspend fun refreshFiles() {
         val project = currentProject ?: return
-        files = withContext(Dispatchers.IO) { repository.listFiles(project) }
+        val loaded = withContext(Dispatchers.IO) {
+            repository.listFiles(project) to repository.listDirectories(project)
+        }
+        files = loaded.first
+        directories = loaded.second
     }
 
     private suspend fun persistDirty(project: ProjectInfo) {
@@ -648,6 +664,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
                 file
             }
         }
+        editedPaths = editedPaths - saved.keys
     }
 
     private fun markSaved(path: String, text: String) {
@@ -657,6 +674,10 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
             } else {
                 file
             }
+        }
+        val current = openFiles.firstOrNull { it.relativePath == path }?.content
+        if (current == text) {
+            editedPaths = editedPaths - path
         }
     }
 
@@ -673,7 +694,6 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
     }
 
     private fun resetRunUi() {
-        autosaveJob?.cancel()
         sceneEpoch += 1
         scene = null
         console = emptyList()
@@ -683,6 +703,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
         sceneAutoShown = false
         outputManuallySelected = false
         imageViewer = null
+        editedPaths = emptySet()
     }
 
     private fun message(text: String) {
@@ -711,10 +732,18 @@ class IdeViewModel(application: Application) : AndroidViewModel(application), Py
         super.onCleared()
     }
 
+    private data class ProjectContent(
+        val files: List<ProjectFile>,
+        val directories: List<String>,
+        val worlds: List<String>,
+        val initial: Pair<ProjectFile, String>?,
+    )
+
     private data class LoadedState(
         val projects: List<ProjectInfo>,
         val project: ProjectInfo?,
         val files: List<ProjectFile>,
+        val directories: List<String>,
         val worlds: List<String>,
         val initial: Pair<ProjectFile, String>?,
     )
