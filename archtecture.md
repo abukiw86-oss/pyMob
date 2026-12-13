@@ -33,7 +33,7 @@ Chaquopy and adapts the CS1 teaching modules to run inside an Android app:
                                 │ setContent
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ IdeScreen (Compose)                                                  │
-│  TopBar · Drawer/FileSidebar · EditorPane ── CodeEditor (WebView)    │
+│  TopBar · Files sheet/FileSidebar · EditorPane ── CodeEditor (WebView) │
 │  OutputPanel (Console / World) · Dialogs · Snackbars                 │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ state / events
@@ -75,7 +75,7 @@ Two principles shape the design:
 | Activity | ``MainActivity`` | Python bootstrap, edge-to-edge, permissions, ``.py`` intents |
 | UI | ``IdeScreen``, ``EditorWorkspace``, ``EditorPane``, ``TopBar``, ``FileSidebar``, ``OutputPanel``, dialogs | composition, layout, IME behaviour, panels |
 | Editor | ``CodeEditor.kt`` (``CodeEditor``, ``EditorHandle``, ``CodeMirrorEditor``, ``EditorColors``) | WebView host, text mirror, document sync |
-| State | ``IdeViewModel`` | source of truth for UI state, run/stop, autosave, dialogs |
+| State | ``IdeViewModel`` | source of truth for UI state, run/stop, dirty tracking, dialogs |
 | Model | ``IdeModels.kt``, ``SceneModels.kt``, ``SceneParser``, ``TkColors``, ``BridgeDialogSpec`` | immutable UI models, scene JSON parsing, Tk colour names |
 | Data | ``ProjectRepository``, ``Samples`` | project/file storage, SAF import/export, world seeding |
 | Bridge | ``PythonBridge`` | static entry points for Python, listener, modal dialogs |
@@ -116,7 +116,7 @@ pyMob/
 │       │   │   ├── TkColors.kt           Tk colour names → Compose Color
 │       │   │   └── BridgeDialogSpec.kt   dialog request/result models
 │       │   └── ui/
-│       │       ├── IdeScreen.kt          screen, drawer, workspace, overlay buttons
+│       │       ├── IdeScreen.kt          screen, files sheet, workspace, overlay buttons
 │       │       ├── components/           TopBar, FileSidebar, OutputPanel
 │       │       ├── dialogs/              BridgeDialog, WorldLibrary, ImageViewer, DialogKit
 │       │       ├── editor/CodeEditor.kt  CodeMirror WebView host
@@ -148,18 +148,20 @@ the ``copyBundledWorlds`` task and registered as an extra asset source.
 ``IdeScreen`` is the only screen. Its structure:
 
 ```
-ModalNavigationDrawer
-└── Scaffold
-    ├── topBar: PyMobTopBar          (hidden when minimalChrome)
-    └── Column
-        ├── Row(weight 1)
-        │   ├── FileSidebar          (only when width >= 900 dp)
-        │   └── EditorWorkspace
-        │       ├── Row or Column
-        │       │   ├── EditorPane   (tabs + path strip + CodeEditor)
-        │       │   └── OutputPanel  (only when showOutput)
-        │       └── overlay buttons  (only when !showOutput && !hideChrome)
-        └── StatusBar (READY/DONE, Ln/Col, Python version)
+Scaffold
+├── topBar: PyMobTopBar          (hidden when minimalChrome)
+└── Column
+    ├── Row(weight 1)
+    │   ├── FileSidebar          (only when width >= 900 dp)
+    │   └── EditorWorkspace
+    │       ├── Row or Column
+    │       │   ├── EditorPane   (tabs + path strip + CodeEditor)
+    │       │   └── OutputPanel  (only when showOutput)
+    │       └── overlay buttons  (only when !showOutput && !hideChrome)
+    └── StatusBar (READY/DONE, Ln/Col, Python version)
+
+ModalBottomSheet               (narrow screens only, opened by the Files button)
+└── FileSidebar                 (file tree, per-folder new-file action)
 ```
 
 Important layout rules:
@@ -169,6 +171,14 @@ Important layout rules:
   ``OutputPanel``. If the editor were inside the conditional, toggling the panel
   (or the IME chrome) would dispose and recreate the WebView, losing scroll
   position, undo history and the document.
+- The narrow-screen file browser is a ``ModalBottomSheet``, not a navigation
+  drawer. A drawer intercepts horizontal swipes, which fought CodeMirror's own
+  panning; the sheet leaves both axes to the editor. It has a drag handle and
+  dismisses on back or scrim tap. The wide-screen sidebar is unchanged.
+- **``FileSidebar``** renders empty directories too. Tapping a directory row
+  selects it and toggles expansion; its **+** button opens *New file* with the
+  path prefilled as ``<folder>/script.py``. A selected folder also drives the
+  tab-row **+**.
 - The editor's weight is ``if (showOutput) 1f - outputFraction else 1f``; the
   output panel keeps ``outputFraction`` (0.22–0.66, draggable via ``SplitDivider``).
 - ``minimalChrome = landscape && WindowInsets.isImeVisible``. It hides the app
@@ -191,24 +201,28 @@ same font is embedded in the editor page).
 
 ``IdeViewModel`` is an ``AndroidViewModel`` and the single source of truth.
 State is exposed as Compose ``mutableStateOf`` properties with private setters:
-``projects``, ``currentProject``, ``files``, ``openFiles``, ``activePath``,
-``isReady``, ``isRunning``, ``exitCode``, ``console``, ``scene``,
-``selectedOutput``, ``busyMessage``, ``activeDialog``, ``imageViewer``,
-``cursorLine``, ``cursorColumn``.
+``projects``, ``currentProject``, ``files``, ``directories``, ``openFiles``,
+``activePath``, ``editedPaths``, ``isReady``, ``isRunning``, ``exitCode``,
+``console``, ``scene``, ``selectedOutput``, ``busyMessage``, ``activeDialog``,
+``imageViewer``, ``cursorLine``, ``cursorColumn``.
 
 Key flows:
 
 - **Load** — ``init`` runs ``repository.ensureInitialized()``, restores the last
-  project (``SharedPreferences`` "pymob"), loads its file list and opens the
-  first Python file. ``isReady`` gates the UI.
-- **Edit** — ``updateEditorContent(path, text)`` updates the open file, cancels
-  the previous autosave job and schedules a write after **700 ms**. The editor's
-  own debounce (250 ms) already batches keystrokes.
-- **Save** — ``saveCurrent`` / ``persistDirty`` write dirty files to disk.
-  ``flushSaves`` is called from ``ON_STOP``, ``run`` and before switching
-  projects.
-- **Run** — ``run()`` flushes the editor (``EditorHandle.flushNow()``), persists
-  dirty files, clears the console/scene epoch and calls
+  project (``SharedPreferences`` "pymob"), loads its file and directory lists
+  and opens the first Python file. ``isReady`` gates the UI.
+- **Edit** — typing updates only the CodeMirror document and its Kotlin mirror.
+  ``markEditorModified(path)`` adds the path to ``editedPaths`` once per dirty
+  streak; that set, combined with each ``OpenFile``'s ``isDirty``, drives the
+  dot and the *UNSAVED* label. The full document is never copied on every
+  keystroke.
+- **Save** — the UI calls ``EditorHandle.flushNow()`` first, which publishes the
+  complete mirror through ``updateEditorContent``. ``saveCurrent`` then writes
+  the active file on ``Dispatchers.IO``; ``persistDirty`` writes every open file
+  whose content differs from ``savedContent``. Closing a tab flushes and writes
+  that file, and ``flushSaves`` handles ``ON_STOP`` and project switches.
+- **Run** — ``run()`` is preceded by ``EditorHandle.flushNow()`` in the UI,
+  persists dirty files, clears the console/scene epoch and calls
   ``pymob_runner.run_file`` on a background coroutine. Exit codes and output
   arrive through ``PythonBridge``.
 - **Stop** — ``stop()`` calls ``pymob_runner.stop()`` from a background thread;
@@ -242,6 +256,9 @@ filesDir/
   ``filesDir/worlds`` and creates the sample project on first launch.
 - ``listFiles`` walks the project tree, skipping hidden files, and normalises
   paths with ``/`` separators for the UI.
+- ``listDirectories`` collects every folder, including empty ones, and
+  ``buildFileTree(files, directories)`` merges both lists. Empty folders stay
+  visible and selectable so students can start a file inside them.
 - ``writeText`` enforces ``MAX_TEXT_BYTES = 2 MiB`` and UTF-8.
 - **Import** copies a SAF tree into a new project folder (``DocumentFile``
   recursion). **Export** writes a project tree back to a user-picked folder.
@@ -324,7 +341,8 @@ scrolling and typing a 2 MB file take a few hundred milliseconds.
 ### Components (`ui/editor/CodeEditor.kt`)
 
 - ``EditorHandle`` — the object the chrome holds. ``flushNow()`` publishes the
-  mirrored buffer to the ViewModel, ``blurEditor()`` releases the IME.
+  mirrored buffer to the ViewModel, ``blurEditor()`` releases the IME, and
+  ``undo()``/``redo()`` call CodeMirror's history.
 - ``CodeEditor`` — a ``@Composable`` wrapper around ``AndroidView``. It creates
   the WebView once and calls ``view.sync(path, initialText)`` on every
   recomposition.
@@ -353,10 +371,15 @@ arrives anyway, ``needsResync`` triggers a pull (below).
 
 Every user edit produces a diff ``onChange(start, end, text)`` (offsets computed
 with ``indexFromPos`` and the removed text length). Kotlin applies it to a
-``StringBuilder`` mirror, marks the buffer dirty and schedules a push after
-**250 ms**. ``flushNow()`` pushes immediately, so Run/Save never see stale text.
-There is no JS round-trip for flush: input events are ordered before the later
-Run tap on the main looper, so the mirror is already current.
+``StringBuilder`` mirror and sets a local dirty flag. The first edit of a dirty
+streak also calls ``onModified(path)``, which only adds the path to
+``editedPaths``; document text does not cross the bridge while typing.
+
+``flushNow()`` publishes the entire mirror through ``onTextChange`` and clears
+the dirty flag. The UI calls it for Save, Run, tab close and ``ON_STOP``, so
+those actions always see the latest text. There is no timer and no autosave.
+Because input events are ordered before the later Run tap on the main looper,
+the mirror is already current when flush runs.
 
 If a diff does not fit the mirror (out-of-range), Kotlin calls ``__docGet()``,
 replaces the mirror with CodeMirror's authoritative document and pushes it to
@@ -375,6 +398,10 @@ this pass.
 The page embeds CodeMirror 5.65.18, the Python mode with 4-space indentation,
 the blueprint theme, and IBM Plex Mono. Fonts, CSS and JS are vendored under
 ``assets/editor`` so the editor works offline with no network permission.
+``.CodeMirror-scroll`` uses ``overflow: auto`` with
+``touch-action: pan-x pan-y`` and no line wrapping, so touch pans freely in both
+directions; gutters stay aligned because CodeMirror scrolls its document and
+gutters together.
 
 Debug builds enable ``WebView.setWebContentsDebuggingEnabled`` so the page can be
 inspected from ``chrome://inspect``.
@@ -447,7 +474,7 @@ The same pattern powers the image viewer and the world library.
 | Compose composition, WebView, JS bridge callbacks | main thread |
 | Document chunking + ``evaluateJavascript`` | main thread (chunked, yielding) |
 | Mirror diff application | main thread (arrives via ``Handler``) |
-| Autosave delay | ``viewModelScope`` (main) → write on ``Dispatchers.IO`` |
+| Explicit save/run/close flush | main thread copies the mirror, then ``Dispatchers.IO`` writes |
 | Project list, file reads/writes, SAF import/export | ``Dispatchers.IO`` |
 | Scene JSON parsing | ``Dispatchers.Default`` |
 | Student Python code | Chaquopy worker thread |
@@ -475,6 +502,8 @@ registered by the ViewModel and cleared in ``onCleared``.
   task validation rejects the release build.
 - **Release**: ``isMinifyEnabled = true``, ``isShrinkResources = true``,
   ``proguard-android-optimize.txt`` plus ``proguard-rules.pro``.
+- ``lint { checkReleaseBuilds = false }`` keeps ``assembleRelease`` from
+  downloading the large lint toolchain; run lint separately when needed.
 - **Signing**: ``keystore.properties`` (git-ignored) drives the release
   signing config; debug uses the same key locally so release can be installed
   over debug without wiping data.
@@ -507,6 +536,12 @@ apksigner verify --print-certs app/build/outputs/apk/release/…
 
 First release builds download R8/lint artifacts; subsequent builds are cached.
 
+Automated releases run in [`.github/workflows/release.yml`](.github/workflows/release.yml)
+on any `v*` tag whose commit is reachable from `origin/main`, using signing
+secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) to attach signed split/universal
+APKs and `SHA256SUMS.txt` to a GitHub Release with the tag and `versionName`.
+
 ---
 
 ## 13. Design decisions
@@ -526,6 +561,22 @@ Sending the whole document after every keystroke would be quadratic for large
 files. Diffs keep edits O(change). ``__docGet()`` exists because any cross-runtime
 mirror can diverge; the fallback makes correctness independent of the ordering
 assumptions.
+
+**Explicit Save instead of autosave.**
+The previous 700 ms write-back hid when a change actually reached disk and could
+surprise a student after undo. Typing now reports only a dirty path; the full
+buffer is published on Save, Run, tab close or ``ON_STOP``. The *UNSAVED* label
+and the console hint make the contract visible: save before running.
+
+**Bottom sheet instead of a navigation drawer.**
+The drawer's edge-swipe gesture competed with CodeMirror's horizontal panning.
+A modal bottom sheet keeps the file tree off the editor's gesture area while
+still opening from the Files button.
+
+**Free two-axis panning.**
+The editor disables wrapping and lets CodeMirror own both scroll axes with
+``touch-action: pan-x pan-y``. Students can reach long lines and distant lines
+with the same swipe gesture, without a mode switch.
 
 **Fake Tk instead of a Python-side UI toolkit.**
 The course modules are written against Tk. A minimal shim that serialises

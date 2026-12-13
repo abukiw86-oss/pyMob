@@ -73,21 +73,27 @@ menu:
 - **Export project…** — write a copy of the project to a folder you choose.
 - **Delete project…** — remove the project and all of its files.
 
-The hamburger button (or a swipe from the left edge) opens the **file sidebar**:
-the project's file tree, the *New file* button, and the world library shortcut.
-On wide screens (tablets) the sidebar is always visible.
+The hamburger button opens the **Files** bottom sheet: the project's file tree,
+the *New file* button, and the world library shortcut. Tap a folder to select
+it, or tap the **+** beside a folder to start a file inside it. Empty folders
+appear in the tree, so a project can start with nothing but folders and files
+can be added to them later. On wide screens (tablets) the file panel stays
+visible beside the editor.
 
 ### Editing
 
 - Tap **+** in the file tab row to create a file. The suggested name follows
-  the folder you are working in.
+  the selected folder (or the folder of the active file).
 - Tabs keep several files open at once; **×** closes a tab (unsaved changes are
   written first).
 - The path strip under the tabs shows the file's folder and its save state.
-- The editor has Python syntax highlighting, bracket matching, line numbers and
-  undo/redo. A *Tab* (or the on-screen keyboard's tab key) inserts four spaces.
-- Changes are saved automatically 700 ms after you stop typing. The **save**
-  button in the top bar forces an immediate write.
+- The editor has Python syntax highlighting, bracket matching, line numbers,
+  free two-axis touch scrolling, and **undo/redo** buttons in the top bar. A
+  *Tab* (or the on-screen keyboard's tab key) inserts four spaces.
+- There is **no autosave**. While you type, the title dot and the *UNSAVED*
+  label show that the buffer has not reached disk yet. Tap **Save** in the top
+  bar to write the file. **Tap Save before you run** so the output matches what
+  you see; Run also flushes the editor and writes dirty files as a safety net.
 - Files up to **2 MB** are supported; the editor only lays out the visible
   window, so scrolling and typing stay responsive even in very long files.
 
@@ -183,6 +189,31 @@ The build reads it automatically. Without the file both variants fall back to
 the debug key. **Back up the keystore and the properties file** — losing them
 means you can no longer publish updates to existing installations.
 
+### GitHub releases (CI/CD)
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds and
+publishes signed release APKs whenever a `v*` tag on `main` is pushed:
+
+```bash
+git tag v1.0.0
+git push origin main v1.0.0
+```
+
+The workflow verifies that the tagged commit is on `main`, restores the signing
+keystore from GitHub repository secrets, runs `./gradlew :app:assembleRelease`,
+checks signatures with `apksigner`, generates `SHA256SUMS.txt`, and creates a
+GitHub Release titled with both the tag and `versionName` from
+`app/build.gradle.kts` containing the split APKs and the universal APK.
+
+Required repository secrets:
+
+| Secret | Value |
+|---|---|
+| ``ANDROID_KEYSTORE_BASE64`` | ``base64 -w 0 keystore/pymob-release.jks`` |
+| ``ANDROID_KEYSTORE_PASSWORD`` | keystore password |
+| ``ANDROID_KEY_ALIAS`` | key alias (``pymob``) |
+| ``ANDROID_KEY_PASSWORD`` | key password |
+
 ### Size and optimisation
 
 The release build enables R8 code shrinking, resource shrinking and
@@ -198,10 +229,10 @@ Approximate APK sizes (release, R8):
 
 | APK | Size |
 |---|---|
-| ``app-armeabi-v7a-release.apk`` | ~40 MB |
-| ``app-arm64-v8a-release.apk`` | ~45 MB |
-| ``app-x86_64-release.apk`` | ~45 MB |
-| ``app-universal-release.apk`` | ~64 MB |
+| ``app-armeabi-v7a-release.apk`` | ~26 MB |
+| ``app-arm64-v8a-release.apk`` | ~31 MB |
+| ``app-x86_64-release.apk`` | ~31 MB |
+| ``app-universal-release.apk`` | ~50 MB |
 
 Most of the size is the bundled CPython runtime, Pillow and the teaching
 modules; the editor assets are only a few hundred kilobytes.
