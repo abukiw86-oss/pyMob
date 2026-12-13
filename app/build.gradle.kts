@@ -14,7 +14,7 @@ plugins {
 // Set -Ppymob.buildPython=/path/to/python3.11 or PYMOB_BUILD_PYTHON to
 // override. The list below keeps the build portable across common setups.
 // ---------------------------------------------------------------------------
-val buildPython = sequenceOf(
+val hostPython = sequenceOf(
     providers.gradleProperty("pymob.buildPython").orNull,
     providers.environmentVariable("PYMOB_BUILD_PYTHON").orNull,
     "/home/abuki/.local/share/uv/python/cpython-3.11-linux-x86_64-gnu/bin/python3.11",
@@ -150,11 +150,20 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.con
     dependsOn(copyBundledWorlds)
 }
 
+// Lint reads the generated asset directory as well. Without this dependency
+// Gradle's task validation rejects the release build because
+// generateReleaseLintVitalReportModel could run before the worlds are copied.
+tasks.configureEach {
+    if (name.contains("Lint")) {
+        dependsOn(copyBundledWorlds)
+    }
+}
+
 chaquopy {
     sourceSets.getByName("main").srcDir("../common_py_modules")
     defaultConfig {
         version = "3.11"
-        buildPython(buildPython)
+        buildPython(hostPython)
         pip {
             install("pillow==11.0.0")
         }
