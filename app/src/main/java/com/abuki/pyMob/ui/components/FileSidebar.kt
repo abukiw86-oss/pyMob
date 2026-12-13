@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.Button
@@ -92,32 +91,32 @@ fun FileSidebar(
             .background(BlueprintSurface)
             .fillMaxHeight(),
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 12.dp)) {
+        Column(Modifier.padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 8.dp)) {
             Text(
                 text = "PROJECT FILES",
                 color = InkFaint,
                 fontFamily = PlexMono,
-                fontSize = 9.sp,
-                letterSpacing = 1.3.sp,
+                fontSize = 8.sp,
+                letterSpacing = 1.1.sp,
             )
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
                 text = projectName ?: "No project",
                 color = Ink,
                 fontFamily = PlexSans,
-                fontSize = 19.sp,
+                fontSize = 16.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = "$fileCount FILES  ·  $worldCount WORLDS",
                 color = InkFaint,
                 fontFamily = PlexMono,
-                fontSize = 9.sp,
-                letterSpacing = 0.7.sp,
+                fontSize = 8.sp,
+                letterSpacing = 0.6.sp,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onNewFile,
                 enabled = projectName != null,
@@ -127,16 +126,16 @@ fun FileSidebar(
                     disabledContainerColor = BlueprintSurfaceRaised.copy(alpha = 0.5f),
                     disabledContentColor = InkFaint,
                 ),
-                shape = RoundedCornerShape(9.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    horizontal = 12.dp,
-                    vertical = 0.dp,
-                ),
-                modifier = Modifier.height(34.dp),
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                modifier = Modifier.size(30.dp),
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null, tint = Amber, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("New file", fontFamily = PlexSans, fontSize = 12.sp)
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = "New file",
+                    tint = Amber,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
 
@@ -172,13 +171,12 @@ fun FileSidebar(
 
         HorizontalDivider(color = BlueprintLine)
 
-        Column(Modifier.padding(12.dp)) { 
-            Spacer(Modifier.height(9.dp))
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
             Text(
                 text = "cs1robots · cs1graphics · cs1media · easygui",
                 color = InkFaint,
                 fontFamily = PlexMono,
-                fontSize = 8.sp,
+                fontSize = 7.sp,
                 letterSpacing = 0.2.sp,
                 modifier = Modifier.padding(start = 2.dp),
             )
@@ -269,21 +267,21 @@ private fun DirectoryRow(
             imageVector = if (open) Icons.Filled.ExpandMore else Icons.Filled.ChevronRight,
             contentDescription = if (open) "Collapse" else "Expand",
             tint = InkFaint,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(13.dp),
         )
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(3.dp))
         Icon(
             imageVector = if (open) Icons.Filled.FolderOpen else Icons.Filled.Folder,
             contentDescription = null,
             tint = InkMuted,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(14.dp),
         )
-        Spacer(Modifier.width(7.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = node.name,
             color = InkSecondary,
             fontFamily = PlexMono,
-            fontSize = 11.5.sp,
+            fontSize = 10.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -304,7 +302,7 @@ private fun FileRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(35.dp)
+            .height(31.dp)
             .background(if (active) BlueprintSurfaceHover else Color.Transparent)
             .clickable(onClick = onOpen),
         verticalAlignment = Alignment.CenterVertically,
@@ -318,7 +316,7 @@ private fun FileRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 8.dp + (depth * 14).dp, end = 2.dp),
+                .padding(start = 7.dp + (depth * 13).dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val icon = fileIcon(node)
@@ -326,14 +324,14 @@ private fun FileRow(
                 imageVector = icon.first,
                 contentDescription = null,
                 tint = if (active) icon.second else icon.second.copy(alpha = 0.8f),
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = node.name,
                 color = if (active) Ink else InkSecondary,
                 fontFamily = PlexMono,
-                fontSize = 11.5.sp,
+                fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -352,13 +350,13 @@ private fun FileRow(
         Box {
             IconButton(
                 onClick = { menuOpen = true },
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(26.dp),
             ) {
                 Icon(
                     Icons.Filled.MoreVert,
                     contentDescription = "File actions",
                     tint = if (active) InkMuted else InkFaint,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             }
             DropdownMenu(
@@ -394,6 +392,6 @@ private fun fileIcon(node: FileNode): Pair<ImageVector, Color> {
         "wld" -> Icons.Filled.Public to Mint
         "png", "jpg", "jpeg", "gif", "bmp", "webp" -> Icons.Filled.Image to Color(0xFFF2CC8F)
         "txt", "md", "csv", "json", "wld.txt" -> Icons.Filled.Description to InkMuted
-        else -> Icons.Filled.InsertDriveFile to InkFaint
+        else -> Icons.Filled.Description to InkFaint
     }
 }

@@ -1,190 +1,344 @@
 package com.abuki.pyMob.ui.editor
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.abuki.pyMob.ui.theme.Amber
-import com.abuki.pyMob.ui.theme.BlueprintBackground
-import com.abuki.pyMob.ui.theme.InkFaint
-import com.abuki.pyMob.ui.theme.PlexMono
-import com.abuki.pyMob.ui.theme.TokenPlain
-import kotlin.math.roundToInt
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import org.json.JSONObject
+import org.json.JSONTokener
+
+/**
+ * Shared handle used by the chrome around the editor.
+ *
+ * The buffer lives in a WebView, so it cannot be read synchronously the way an
+ * [android.widget.EditText] could. [CodeMirrorEditor] keeps a Kotlin mirror of
+ * every change it is told about, which is what [flushNow] publishes, so Run and
+ * Save always see the text that is on screen.
+ */
+class EditorHandle {
+    internal var owner: CodeMirrorEditor? = null
+    internal var flush: (() -> Unit)? = null
+    internal var blur: (() -> Unit)? = null
+
+    fun flushNow() {
+        flush?.invoke()
+    }
+
+    /** Releases the IME without touching Compose focus state elsewhere. */
+    fun blurEditor() {
+        blur?.invoke()
+    }
+}
 
 @Composable
 fun CodeEditor(
     path: String,
     initialText: String,
-    onTextChange: (String) -> Unit,
+    onTextChange: (path: String, text: String) -> Unit,
     onCursorChange: (line: Int, column: Int) -> Unit,
+    handle: EditorHandle,
     modifier: Modifier = Modifier,
 ) {
-    var field by remember(path) {
-        mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
-    }
-    LaunchedEffect(initialText) {
-        if (initialText != field.text) {
-            field = TextFieldValue(initialText, TextRange(initialText.length))
-        }
-    }
+    // The WebView is created once and outlives these lambdas, so it reaches the
+    // current callbacks through remembered state instead of capturing copies.
+    val textChange = rememberUpdatedState(onTextChange)
+    val cursorChange = rememberUpdatedState(onCursorChange)
 
-    val style = remember {
-        TextStyle(
-            fontFamily = PlexMono,
-            fontSize = 13.sp,
-            lineHeight = 21.sp,
-            color = TokenPlain,
-        )
-    }
-    val highlight = remember { PythonHighlightTransformation() }
-    val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
-    val lineHeightPx = with(density) { 21.sp.toPx() }
-    val charWidthPx = remember(style) {
-        textMeasurer.measure("0000", style).size.width / 4f
-    }
-    val lineNumbers = remember(field.text) {
-        val count = field.text.count { it == '\n' } + 1
-        (1..count).joinToString("\n")
-    }
-    val lineCount = remember(field.text) { field.text.count { it == '\n' } + 1 }
-    val gutterWidth = with(density) {
-        (charWidthPx * lineCount.toString().length + 30.dp.toPx()).toDp()
-    }
-    val maxLineLength = remember(field.text) {
-        field.text.lineSequence().maxOfOrNull { it.length } ?: 0
-    }
-    val contentWidth = with(density) {
-        (charWidthPx * maxLineLength.coerceAtLeast(20) + 28.dp.toPx()).toDp()
-    }
-
-    LaunchedEffect(field.selection.start, field.text) {
-        val start = field.selection.start.coerceIn(0, field.text.length)
-        val line = field.text.take(start).count { it == '\n' }
-        val lineStart = field.text.lastIndexOf('\n', (start - 1).coerceAtLeast(0)).let {
-            if (it < 0) 0 else it + 1
-        }
-        onCursorChange(line + 1, start - lineStart + 1)
-    }
-
-    BoxWithConstraints(
-        modifier = modifier.background(BlueprintBackground),
-    ) {
-        val viewportHeight = constraints.maxHeight.toFloat()
-        val availableTextWidth = maxWidth - gutterWidth
-        val textWidth = maxOf(contentWidth, availableTextWidth)
-        val verticalScroll = rememberScrollState()
-        val horizontalScroll = rememberScrollState()
-
-        LaunchedEffect(field.selection.start) {
-            val start = field.selection.start.coerceIn(0, field.text.length)
-            val line = field.text.take(start).count { it == '\n' }
-            val y = line * lineHeightPx
-            if (y < verticalScroll.value || y + lineHeightPx > verticalScroll.value + viewportHeight) {
-                val target = (y - viewportHeight / 2f).roundToInt()
-                    .coerceIn(0, verticalScroll.maxValue.coerceAtLeast(0))
-                verticalScroll.animateScrollTo(target)
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = maxHeight)
-                .verticalScroll(verticalScroll),
-        ) {
-            Text(
-                text = lineNumbers,
-                style = style.copy(
-                    color = InkFaint,
-                    textAlign = TextAlign.End,
-                    lineHeight = 21.sp,
-                ),
-                modifier = Modifier
-                    .width(gutterWidth)
-                    .padding(start = 6.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
+    AndroidView(
+        factory = { ctx ->
+            CodeMirrorEditor(
+                context = ctx,
+                onTextChange = { line, text -> textChange.value(line, text) },
+                onCursorChange = { line, column -> cursorChange.value(line, column) },
+                handle = handle,
             )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(horizontalScroll),
-            ) {
-                BasicTextField(
-                    value = field,
-                    onValueChange = { next ->
-                        val adjusted = autoIndent(field, next)
-                        field = adjusted
-                        onTextChange(adjusted.text)
-                    },
-                    modifier = Modifier
-                        .padding(start = 8.dp, end = 24.dp, top = 12.dp, bottom = 24.dp)
-                        .width(textWidth),
-                    textStyle = style,
-                    cursorBrush = SolidColor(Amber),
-                    visualTransformation = highlight,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Ascii,
-                        capitalization = KeyboardCapitalization.None,
-                    ),
-                    decorationBox = { inner ->
-                        Box {
-                            if (field.text.isEmpty()) {
-                                Text(
-                                    text = "# Write your Python here…",
-                                    style = style.copy(color = InkFaint),
-                                )
-                            }
-                            inner()
-                        }
-                    },
-                )
-            }
-        }
-    }
+        },
+        update = { view -> view.sync(path, initialText) },
+        onRelease = { view -> view.release() },
+        modifier = modifier.fillMaxSize(),
+    )
 }
 
-private fun autoIndent(old: TextFieldValue, new: TextFieldValue): TextFieldValue {
-    if (!new.selection.collapsed || new.text.length != old.text.length + 1) return new
-    val position = new.selection.start
-    if (position <= 0 || new.text[position - 1] != '\n') return new
-    val previousLineStart = new.text.lastIndexOf('\n', (position - 2).coerceAtLeast(0))
-        .let { if (it < 0) 0 else it + 1 }
-    if (previousLineStart >= position - 1) return new
-    val previousLine = new.text.substring(previousLineStart, position - 1)
-    val indent = previousLine.takeWhile { it == ' ' || it == '\t' }
-    if (indent.isEmpty()) return new
-    val updated = buildString(new.text.length + indent.length) {
-        append(new.text, 0, position)
-        append(indent)
-        append(new.text, position, new.text.length)
+/**
+ * CodeMirror 5 hosted in a WebView.
+ *
+ * Android's [android.text.DynamicLayout] reflows the whole editable buffer, so
+ * a 2 MB file can pin the main thread for minutes. CodeMirror only lays out the
+ * visible window, which keeps opening, scrolling and typing instant for the
+ * files CS1 students actually work with.
+ *
+ * Text moves in both directions:
+ *
+ *  - Kotlin -> JS as chunked `evaluateJavascript` calls, because no single
+ *    message should carry a multi-megabyte document;
+ *  - JS -> Kotlin as incremental diffs, applied to a [StringBuilder] mirror.
+ *    The mirror is what [flushNow] pushes into the ViewModel, so autosave, Run
+ *    and Save never observe a stale buffer.
+ */
+@SuppressLint("ViewConstructor")
+internal class CodeMirrorEditor(
+    context: Context,
+    private val onTextChange: (path: String, text: String) -> Unit,
+    private val onCursorChange: (line: Int, column: Int) -> Unit,
+    private val handle: EditorHandle,
+) : WebView(context) {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mirror = StringBuilder()
+
+    /** Path whose document is currently loaded in the WebView. */
+    private var loadedPath: String? = null
+
+    /**
+     * The exact string instance the ViewModel holds for [loadedPath]. Reference
+     * equality lets [sync] recognise our own echo without comparing megabytes.
+     */
+    private var lastPushed: String? = null
+
+    private var ready = false
+    private var released = false
+
+    /** True from [loadDoc] until CodeMirror confirms it swapped the document. */
+    private var loading = false
+
+    /** An edit arrived while the document was being swapped. */
+    private var needsResync = false
+    private var resyncInFlight = false
+    private var dirty = false
+
+    private val queued = ArrayDeque<String>()
+    private val syncRunnable = Runnable { pushNow() }
+
+    init {
+        settings.javaScriptEnabled = true
+        settings.allowFileAccess = true
+        settings.defaultTextEncodingName = "utf-8"
+        settings.textZoom = 100
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // The page ships its own dark palette; darkening would invert it.
+            settings.isAlgorithmicDarkeningAllowed = false
+        } else {
+            @Suppress("DEPRECATION")
+            settings.setForceDark(WebSettings.FORCE_DARK_OFF)
+        }
+        setBackgroundColor(BACKGROUND)
+        isHorizontalScrollBarEnabled = false
+        isVerticalScrollBarEnabled = false
+        webViewClient = WebViewClient()
+        addJavascriptInterface(Bridge(), JS_INTERFACE)
+        loadUrl(EDITOR_URL)
+
+        handle.owner = this
+        handle.flush = { flushNow() }
+        handle.blur = { blurEditor() }
     }
-    return TextFieldValue(updated, TextRange(position + indent.length))
+
+    /**
+     * Brings the WebView in line with the ViewModel. Called on every
+     * recomposition, so the common paths have to stay allocation free.
+     */
+    fun sync(path: String, text: String) {
+        if (released) return
+        if (path != loadedPath) {
+            flushNow()
+            loadDoc(path, text)
+            return
+        }
+        // Our own echo, or content that has not changed since the load.
+        if (text === lastPushed || text == lastPushed) return
+        loadDoc(path, text)
+    }
+
+    /** Publishes the mirrored buffer immediately instead of waiting for the debounce. */
+    fun flushNow() {
+        pushNow()
+    }
+
+    fun release() {
+        if (released) return
+        pushNow()
+        released = true
+        mainHandler.removeCallbacksAndMessages(null)
+        if (handle.owner === this) {
+            handle.owner = null
+            handle.flush = null
+            handle.blur = null
+        }
+        stopLoading()
+        removeJavascriptInterface(JS_INTERFACE)
+        destroy()
+    }
+
+    private fun blurEditor() {
+        clearFocus()
+        if (!released && ready) evaluateJavascript("$JS.__blur()", null)
+    }
+
+    private fun loadDoc(path: String, text: String) {
+        loadedPath = path
+        lastPushed = text
+        mirror.setLength(0)
+        mirror.append(text)
+        dirty = false
+        loading = true
+        needsResync = false
+        val chunks = splitForJs(text)
+        eval("$JS.__docBegin(${chunks.size})")
+        chunks.forEachIndexed { index, chunk ->
+            eval("$JS.__docPush($index,${JSONObject.quote(chunk)})")
+        }
+        eval("$JS.__docApply()")
+    }
+
+    private fun handleChange(start: Int, end: Int, text: String) {
+        if (released) return
+        if (loading) {
+            // The document is being replaced; the mirror would be meaningless.
+            needsResync = true
+            return
+        }
+        val length = mirror.length
+        val from = start.coerceIn(0, length)
+        val to = end.coerceIn(from, length)
+        if (from != start || to != end) {
+            Log.w(TAG, "diff out of range: [$start,$end) on $length chars")
+            needsResync = true
+            resync()
+            return
+        }
+        mirror.replace(from, to, text)
+        dirty = true
+        scheduleSync()
+    }
+
+    private fun handleDocApplied() {
+        if (released) return
+        loading = false
+        if (needsResync) {
+            needsResync = false
+            resync()
+        }
+    }
+
+    private fun handleReady() {
+        if (released) return
+        ready = true
+        while (queued.isNotEmpty()) {
+            evaluateJavascript(queued.removeFirst(), null)
+        }
+    }
+
+    private fun scheduleSync() {
+        mainHandler.removeCallbacks(syncRunnable)
+        mainHandler.postDelayed(syncRunnable, TEXT_SYNC_DELAY_MS)
+    }
+
+    private fun pushNow() {
+        mainHandler.removeCallbacks(syncRunnable)
+        val path = loadedPath
+        if (released || path == null || !dirty) return
+        dirty = false
+        val text = mirror.toString()
+        lastPushed = text
+        onTextChange(path, text)
+    }
+
+    /** Pulls the authoritative document after the mirror and CodeMirror diverge. */
+    private fun resync() {
+        if (released || resyncInFlight) return
+        resyncInFlight = true
+        evaluateJavascript("$JS.__docGet()") { result ->
+            resyncInFlight = false
+            if (released || result == null || result == "null") return@evaluateJavascript
+            val text = try {
+                JSONTokener(result).nextValue() as? String
+            } catch (_: Exception) {
+                null
+            } ?: return@evaluateJavascript
+            mirror.setLength(0)
+            mirror.append(text)
+            dirty = true
+            pushNow()
+        }
+    }
+
+    private fun eval(script: String) {
+        if (released) return
+        if (ready) {
+            evaluateJavascript(script, null)
+        } else {
+            queued.addLast(script)
+        }
+    }
+
+    private inner class Bridge {
+        @JavascriptInterface
+        fun onReady() {
+            mainHandler.post { handleReady() }
+        }
+
+        @JavascriptInterface
+        fun onChange(start: Int, end: Int, text: String) {
+            mainHandler.post { handleChange(start, end, text) }
+        }
+
+        @JavascriptInterface
+        fun onCursor(line: Int, column: Int) {
+            mainHandler.post { if (!released) onCursorChange(line, column) }
+        }
+
+        @JavascriptInterface
+        fun onDocApplied() {
+            mainHandler.post { handleDocApplied() }
+        }
+    }
+
+    /**
+     * Splits the document for `evaluateJavascript`. Every chunk has to be a
+     * complete JavaScript string literal on its own, so a chunk may never end
+     * between the halves of a surrogate pair; preferring a nearby newline keeps
+     * line-oriented diffs sane as well.
+     */
+    private fun splitForJs(text: String): List<String> {
+        if (text.length <= CHUNK_CHARS) return listOf(text)
+        val chunks = ArrayList<String>(text.length / CHUNK_CHARS + 1)
+        var start = 0
+        while (start < text.length) {
+            var end = minOf(start + CHUNK_CHARS, text.length)
+            if (end < text.length) {
+                if (text[end - 1].isHighSurrogate()) end -= 1
+                val newline = text.lastIndexOf('\n', end - 1)
+                if (newline >= start + CHUNK_CHARS / 2) end = newline + 1
+            }
+            if (end <= start) end = minOf(start + CHUNK_CHARS, text.length)
+            chunks.add(text.substring(start, end))
+            start = end
+        }
+        return chunks
+    }
+
+    private companion object {
+        const val TAG = "PyMobEditor"
+        const val EDITOR_URL = "file:///android_asset/editor/editor.html"
+        const val JS_INTERFACE = "PyMob"
+        const val JS = "window"
+        const val CHUNK_CHARS = 100_000
+        const val TEXT_SYNC_DELAY_MS = 250L
+        val BACKGROUND = 0xFF0A111C.toInt()
+    }
 }
