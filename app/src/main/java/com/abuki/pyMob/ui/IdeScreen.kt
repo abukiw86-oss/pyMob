@@ -1,6 +1,5 @@
 package com.abuki.pyMob.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -39,19 +38,19 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
-import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,7 +58,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,14 +107,11 @@ import com.abuki.pyMob.ui.theme.Mint
 import com.abuki.pyMob.ui.theme.PlexMono
 import com.abuki.pyMob.ui.theme.PlexSans
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun IdeScreen(viewModel: IdeViewModel) {
-    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
     val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -144,6 +139,14 @@ fun IdeScreen(viewModel: IdeViewModel) {
     var deleteTarget by remember { mutableStateOf<ProjectFile?>(null) }
     var confirmDeleteProject by remember { mutableStateOf(false) }
     var showWorldLibrary by remember { mutableStateOf(false) }
+    var showFilesSheet by rememberSaveable { mutableStateOf(false) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    val filesSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    LaunchedEffect(viewModel.currentProject?.name) {
+        selectedFolder = null
+        showFilesSheet = false
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -173,21 +176,18 @@ fun IdeScreen(viewModel: IdeViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
-
     val activeFile = viewModel.activeFile
-    val dirtyPaths = remember(viewModel.openFiles) {
-        viewModel.openFiles.filter { it.isDirty }.map { it.relativePath }.toSet()
+    val dirtyPaths = remember(viewModel.openFiles, viewModel.editedPaths) {
+        viewModel.openFiles.filter { it.isDirty }.map { it.relativePath }.toSet() +
+            viewModel.editedPaths
     }
-    val fileTree = remember(viewModel.files) { viewModel.fileTree() }
+    val fileTree = remember(viewModel.files, viewModel.directories) { viewModel.fileTree() }
     val existingWorlds = remember(viewModel.files) {
         viewModel.files.filter { it.extension == "wld" }.map { it.name }.toSet()
     }
 
-    val openNewFile: () -> Unit = {
-        newFileDefault = suggestedFileName(activeFile?.relativePath)
+    val openNewFile: (String?) -> Unit = { folder ->
+        newFileDefault = suggestedFileName(activeFile?.relativePath, folder)
         showNewFile = true
     }
 
@@ -202,48 +202,7 @@ fun IdeScreen(viewModel: IdeViewModel) {
         // the code. Hide every bar and let the editor own the screen.
         val minimalChrome = landscape && WindowInsets.isImeVisible
 
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            gesturesEnabled = !wide,
-            scrimColor = Color.Black.copy(alpha = 0.5f),
-            drawerContent = {
-                if (!wide) {
-                    ModalDrawerSheet(
-                        modifier = Modifier.width(312.dp),
-                        drawerContainerColor = BlueprintSurface,
-                        windowInsets = WindowInsets(0, 0, 0, 0),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding()
-                                .navigationBarsPadding(),
-                        ) {
-                            FileSidebar(
-                                projectName = viewModel.currentProject?.name,
-                                fileTree = fileTree,
-                                fileCount = viewModel.files.size,
-                                worldCount = viewModel.worlds.size,
-                                activePath = viewModel.activePath,
-                                dirtyPaths = dirtyPaths,
-                                onOpenFile = { file ->
-                                    viewModel.openFile(file)
-                                    scope.launch { drawerState.close() }
-                                },
-                                onNewFile = {
-                                    openNewFile()
-                                    scope.launch { drawerState.close() }
-                                },
-                                onRenameFile = { renameTarget = it },
-                                onDeleteFile = { deleteTarget = it },
-                                onOpenWorlds = { showWorldLibrary = true },
-                            )
-                        }
-                    }
-                }
-            },
-        ) {
-            Scaffold(
+        Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = BlueprintBackground,
                 topBar = {
@@ -254,14 +213,32 @@ fun IdeScreen(viewModel: IdeViewModel) {
                             isRunning = viewModel.isRunning,
                             isBusy = viewModel.busyMessage != null,
                             canRun = activeFile?.isPython == true,
-                            canSave = activeFile?.isDirty == true,
+                            canSave = activeFile != null,
+                            isDirty = viewModel.activePath in dirtyPaths,
                             showMenuButton = !wide,
-                            onOpenMenu = { scope.launch { drawerState.open() } },
-                            onSelectProject = viewModel::selectProject,
-                            onNewProject = { showNewProject = true },
-                            onImportProject = { importLauncher.launch(null) },
-                            onExportProject = { exportLauncher.launch(null) },
-                            onDeleteProject = { confirmDeleteProject = true },
+                            onOpenMenu = { showFilesSheet = true },
+                            onSelectProject = { project ->
+                                editorHandle.flushNow()
+                                viewModel.selectProject(project)
+                            },
+                            onNewProject = {
+                                editorHandle.flushNow()
+                                showNewProject = true
+                            },
+                            onImportProject = {
+                                editorHandle.flushNow()
+                                importLauncher.launch(null)
+                            },
+                            onExportProject = {
+                                editorHandle.flushNow()
+                                exportLauncher.launch(null)
+                            },
+                            onDeleteProject = {
+                                editorHandle.flushNow()
+                                confirmDeleteProject = true
+                            },
+                            onUndo = { editorHandle.undo() },
+                            onRedo = { editorHandle.redo() },
                             onSave = saveAction,
                             onRun = runAction,
                             onStop = viewModel::stop,
@@ -295,9 +272,12 @@ fun IdeScreen(viewModel: IdeViewModel) {
                                 worldCount = viewModel.worlds.size,
                                 activePath = viewModel.activePath,
                                 dirtyPaths = dirtyPaths,
+                                selectedFolder = selectedFolder,
+                                onSelectFolder = { selectedFolder = it },
                                 onOpenFile = viewModel::openFile,
-                                onNewFile = openNewFile,
-                                onRenameFile = { renameTarget = it },
+                                onNewFile = { openNewFile(selectedFolder) },
+                                onNewFileInFolder = { openNewFile(it) },
+                                onRenameFile = { editorHandle.flushNow(); renameTarget = it },
                                 onDeleteFile = { deleteTarget = it },
                                 onOpenWorlds = { showWorldLibrary = true },
                                 modifier = Modifier.width(280.dp),
@@ -323,15 +303,20 @@ fun IdeScreen(viewModel: IdeViewModel) {
                                 selectedOutput = viewModel.selectedOutput,
                                 exitCode = viewModel.exitCode,
                                 hideChrome = minimalChrome,
+                                dirtyPaths = dirtyPaths,
                                 editorHandle = editorHandle,
                                 onSelectFile = viewModel::openFile,
-                                onCloseFile = viewModel::closeFile,
+                                onCloseFile = { path ->
+                                    editorHandle.flushNow()
+                                    viewModel.closeFile(path)
+                                },
                                 onTextChange = viewModel::updateEditorContent,
+                                onModified = viewModel::markEditorModified,
                                 onCursorChange = viewModel::updateCursor,
                                 onSelectOutput = viewModel::selectOutput,
                                 onClearConsole = viewModel::clearConsole,
                                 onOpenWorlds = { showWorldLibrary = true },
-                                onNewFile = openNewFile,
+                                onNewFile = { openNewFile(null) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -341,12 +326,62 @@ fun IdeScreen(viewModel: IdeViewModel) {
                             isRunning = viewModel.isRunning,
                             busyMessage = viewModel.busyMessage,
                             exitCode = viewModel.exitCode,
-                            isDirty = activeFile?.isDirty == true,
+                            isDirty = viewModel.activePath in dirtyPaths,
                             line = viewModel.cursorLine,
                             column = viewModel.cursorColumn,
                         )
                     }
                 }
+            }
+
+        if (!wide && showFilesSheet) {
+            val sheetHeight = (maxHeight * if (landscape) 0.9f else 0.68f)
+                .coerceIn(320.dp, 620.dp)
+            ModalBottomSheet(
+                onDismissRequest = { showFilesSheet = false },
+                sheetState = filesSheetState,
+                containerColor = BlueprintSurface,
+                contentColor = Ink,
+                dragHandle = { BottomSheetDefaults.DragHandle(color = BlueprintLine) },
+            ) {
+                FileSidebar(
+                    projectName = viewModel.currentProject?.name,
+                    fileTree = fileTree,
+                    fileCount = viewModel.files.size,
+                    worldCount = viewModel.worlds.size,
+                    activePath = viewModel.activePath,
+                    dirtyPaths = dirtyPaths,
+                    selectedFolder = selectedFolder,
+                    onSelectFolder = { selectedFolder = it },
+                    onOpenFile = { file ->
+                        showFilesSheet = false
+                        viewModel.openFile(file)
+                    },
+                    onNewFile = {
+                        showFilesSheet = false
+                        openNewFile(selectedFolder)
+                    },
+                    onNewFileInFolder = { folder ->
+                        showFilesSheet = false
+                        openNewFile(folder)
+                    },
+                    onRenameFile = {
+                        editorHandle.flushNow()
+                        showFilesSheet = false
+                        renameTarget = it
+                    },
+                    onDeleteFile = {
+                        showFilesSheet = false
+                        deleteTarget = it
+                    },
+                    onOpenWorlds = {
+                        showFilesSheet = false
+                        showWorldLibrary = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(sheetHeight),
+                )
             }
         }
 
@@ -465,10 +500,12 @@ private fun EditorWorkspace(
     selectedOutput: OutputTab,
     exitCode: Int?,
     hideChrome: Boolean,
+    dirtyPaths: Set<String>,
     editorHandle: EditorHandle,
     onSelectFile: (ProjectFile) -> Unit,
     onCloseFile: (String) -> Unit,
     onTextChange: (String, String) -> Unit,
+    onModified: (String) -> Unit,
     onCursorChange: (line: Int, column: Int) -> Unit,
     onSelectOutput: (OutputTab) -> Unit,
     onClearConsole: () -> Unit,
@@ -515,10 +552,12 @@ private fun EditorWorkspace(
                     activeFile = activeFile,
                     activePath = activePath,
                     hideChrome = hideChrome,
+                    dirtyPaths = dirtyPaths,
                     editorHandle = editorHandle,
                     onSelectFile = onSelectFile,
                     onCloseFile = onCloseFile,
                     onTextChange = onTextChange,
+                    onModified = onModified,
                     onCursorChange = onCursorChange,
                     onNewFile = onNewFile,
                     modifier = Modifier
@@ -551,10 +590,12 @@ private fun EditorWorkspace(
                     activeFile = activeFile,
                     activePath = activePath,
                     hideChrome = hideChrome,
+                    dirtyPaths = dirtyPaths,
                     editorHandle = editorHandle,
                     onSelectFile = onSelectFile,
                     onCloseFile = onCloseFile,
                     onTextChange = onTextChange,
+                    onModified = onModified,
                     onCursorChange = onCursorChange,
                     onNewFile = onNewFile,
                     modifier = Modifier
@@ -638,10 +679,12 @@ private fun EditorPane(
     activeFile: OpenFile,
     activePath: String?,
     hideChrome: Boolean,
+    dirtyPaths: Set<String>,
     editorHandle: EditorHandle,
     onSelectFile: (ProjectFile) -> Unit,
     onCloseFile: (String) -> Unit,
     onTextChange: (String, String) -> Unit,
+    onModified: (String) -> Unit,
     onCursorChange: (line: Int, column: Int) -> Unit,
     onNewFile: () -> Unit,
     modifier: Modifier = Modifier,
@@ -651,18 +694,20 @@ private fun EditorPane(
             FileTabs(
                 openFiles = openFiles,
                 activePath = activePath,
+                dirtyPaths = dirtyPaths,
                 onSelectFile = onSelectFile,
                 onCloseFile = onCloseFile,
                 onNewFile = onNewFile,
             )
             HorizontalDivider(color = BlueprintLine)
-            PathStrip(activeFile)
+            PathStrip(activeFile, dirty = activeFile.relativePath in dirtyPaths)
             HorizontalDivider(color = BlueprintLineSoft)
         }
         CodeEditor(
             path = activeFile.relativePath,
             initialText = activeFile.content,
             onTextChange = onTextChange,
+            onModified = onModified,
             onCursorChange = onCursorChange,
             handle = editorHandle,
             modifier = Modifier
@@ -676,6 +721,7 @@ private fun EditorPane(
 private fun FileTabs(
     openFiles: List<OpenFile>,
     activePath: String?,
+    dirtyPaths: Set<String>,
     onSelectFile: (ProjectFile) -> Unit,
     onCloseFile: (String) -> Unit,
     onNewFile: () -> Unit,
@@ -691,6 +737,7 @@ private fun FileTabs(
             FileTab(
                 file = file,
                 active = file.relativePath == activePath,
+                dirty = file.relativePath in dirtyPaths,
                 onClick = { onSelectFile(ProjectFile(file.relativePath, file.name)) },
                 onClose = { onCloseFile(file.relativePath) },
             )
@@ -712,6 +759,7 @@ private fun FileTabs(
 private fun FileTab(
     file: OpenFile,
     active: Boolean,
+    dirty: Boolean,
     onClick: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -743,7 +791,7 @@ private fun FileTab(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 128.dp),
             )
-            if (file.isDirty) {
+            if (dirty) {
                 Spacer(Modifier.width(4.dp))
                 Box(
                     Modifier
@@ -766,7 +814,7 @@ private fun FileTab(
 }
 
 @Composable
-private fun PathStrip(file: OpenFile) {
+private fun PathStrip(file: OpenFile, dirty: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -785,8 +833,8 @@ private fun PathStrip(file: OpenFile) {
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = if (file.isDirty) "UNSAVED" else "SAVED",
-            color = if (file.isDirty) Amber else InkFaint,
+            text = if (dirty) "UNSAVED" else "SAVED",
+            color = if (dirty) Amber else InkFaint,
             fontFamily = PlexMono,
             fontSize = 7.sp,
             letterSpacing = 0.6.sp,
@@ -876,11 +924,20 @@ private fun EmptyEditor(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Choose a file from the project drawer, or start something new.",
+            text = "Choose a file from the Files sheet, or start something new.",
             color = InkMuted,
             fontFamily = PlexSans,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Tap Save before you run so your latest changes are written to disk.",
+            color = InkFaint,
+            fontFamily = PlexSans,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(18.dp))
@@ -1034,7 +1091,8 @@ private fun StatusBar(
     }
 }
 
-private fun suggestedFileName(activePath: String?): String {
+private fun suggestedFileName(activePath: String?, folder: String? = null): String {
+    if (!folder.isNullOrBlank()) return "$folder/script.py"
     if (activePath == null) return "script.py"
     val directory = activePath.substringBeforeLast('/', missingDelimiterValue = "")
     return if (directory.isEmpty()) "script.py" else "$directory/script.py"
