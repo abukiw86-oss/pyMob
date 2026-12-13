@@ -79,8 +79,11 @@ fun FileSidebar(
     worldCount: Int,
     activePath: String?,
     dirtyPaths: Set<String>,
+    selectedFolder: String?,
+    onSelectFolder: (String) -> Unit,
     onOpenFile: (ProjectFile) -> Unit,
     onNewFile: () -> Unit,
+    onNewFileInFolder: (String) -> Unit,
     onRenameFile: (ProjectFile) -> Unit,
     onDeleteFile: (ProjectFile) -> Unit,
     onOpenWorlds: () -> Unit,
@@ -116,6 +119,17 @@ fun FileSidebar(
                 fontSize = 8.sp,
                 letterSpacing = 0.6.sp,
             )
+            if (selectedFolder != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "+ in $selectedFolder/",
+                    color = Amber,
+                    fontFamily = PlexMono,
+                    fontSize = 8.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onNewFile,
@@ -162,7 +176,10 @@ fun FileSidebar(
                 nodes = fileTree,
                 activePath = activePath,
                 dirtyPaths = dirtyPaths,
+                selectedFolder = selectedFolder,
+                onSelectFolder = onSelectFolder,
                 onOpenFile = onOpenFile,
+                onNewFileInFolder = onNewFileInFolder,
                 onRenameFile = onRenameFile,
                 onDeleteFile = onDeleteFile,
                 modifier = Modifier.weight(1f),
@@ -189,7 +206,10 @@ private fun FileTree(
     nodes: List<FileNode>,
     activePath: String?,
     dirtyPaths: Set<String>,
+    selectedFolder: String?,
+    onSelectFolder: (String) -> Unit,
     onOpenFile: (ProjectFile) -> Unit,
+    onNewFileInFolder: (String) -> Unit,
     onRenameFile: (ProjectFile) -> Unit,
     onDeleteFile: (ProjectFile) -> Unit,
     modifier: Modifier = Modifier,
@@ -209,9 +229,12 @@ private fun FileTree(
                     node = row.node,
                     depth = row.depth,
                     open = expanded[row.node.relativePath] != false,
+                    selected = row.node.relativePath == selectedFolder,
                     onToggle = {
                         expanded[row.node.relativePath] = expanded[row.node.relativePath] == false
                     },
+                    onSelect = { onSelectFolder(row.node.relativePath) },
+                    onNewFile = { onNewFileInFolder(row.node.relativePath) },
                 )
             } else {
                 FileRow(
@@ -253,14 +276,21 @@ private fun DirectoryRow(
     node: FileNode,
     depth: Int,
     open: Boolean,
+    selected: Boolean,
     onToggle: () -> Unit,
+    onSelect: () -> Unit,
+    onNewFile: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(34.dp)
-            .clickable(onClick = onToggle)
-            .padding(start = 10.dp + (depth * 14).dp, end = 10.dp),
+            .background(if (selected) BlueprintSurfaceHover else Color.Transparent)
+            .clickable {
+                onToggle()
+                onSelect()
+            }
+            .padding(start = 10.dp + (depth * 14).dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -273,18 +303,27 @@ private fun DirectoryRow(
         Icon(
             imageVector = if (open) Icons.Filled.FolderOpen else Icons.Filled.Folder,
             contentDescription = null,
-            tint = InkMuted,
+            tint = if (selected) Amber else InkMuted,
             modifier = Modifier.size(14.dp),
         )
         Spacer(Modifier.width(6.dp))
         Text(
             text = node.name,
-            color = InkSecondary,
+            color = if (selected) Ink else InkSecondary,
             fontFamily = PlexMono,
             fontSize = 10.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        IconButton(onClick = onNewFile, modifier = Modifier.size(26.dp)) {
+            Icon(
+                Icons.Filled.Add,
+                contentDescription = "New file in ${node.name}",
+                tint = if (selected) Amber else InkMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
     }
 }
 

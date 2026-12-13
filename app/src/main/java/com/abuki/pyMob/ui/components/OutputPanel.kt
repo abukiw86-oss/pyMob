@@ -356,6 +356,13 @@ private fun ConsoleBody(
             }
             Spacer(Modifier.height(9.dp))
             Text(
+                text = "Save your changes before Run — the Save button is in the top bar.",
+                color = Amber,
+                fontFamily = PlexSans,
+                fontSize = 10.5.sp,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
                 text = "Output, errors, and program input appear here.",
                 color = InkFaint,
                 fontFamily = PlexSans,
