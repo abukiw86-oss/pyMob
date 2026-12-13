@@ -93,8 +93,41 @@ class ProjectRepository(private val context: Context) {
         )
     }
 
-    fun buildFileTree(files: List<ProjectFile>): List<FileNode> {
+    fun listDirectories(project: ProjectInfo): List<String> {
+        val root = project.directory
+        if (!root.isDirectory) return emptyList()
+        val directories = ArrayList<String>()
+        root.walkTopDown()
+            .onEnter { dir ->
+                dir == root || !SKIPPED_DIRECTORIES.any { it.equals(dir.name, ignoreCase = true) }
+            }
+            .filter { it.isDirectory && it != root }
+            .forEach { dir ->
+                val relative = dir.relativeTo(root).invariantSeparatorsPath
+                if (relative.isNotBlank()) {
+                    directories += relative
+                }
+            }
+        return directories.sortedWith(compareBy(String::lowercase))
+    }
+
+    fun buildFileTree(
+        files: List<ProjectFile>,
+        directories: List<String> = emptyList(),
+    ): List<FileNode> {
         val root = MutableNode("", "", true)
+        // Empty folders still have to appear in the tree so a student can
+        // select one and create a file inside it.
+        for (directory in directories) {
+            val parts = directory.split('/')
+            var current = root
+            for (index in parts.indices) {
+                val relative = parts.subList(0, index + 1).joinToString("/")
+                current = current.children.getOrPut(relative) {
+                    MutableNode(parts[index], relative, true)
+                }
+            }
+        }
         for (file in files) {
             val parts = file.relativePath.split('/')
             var current = root
