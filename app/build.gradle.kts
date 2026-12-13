@@ -113,6 +113,13 @@ android {
         compose = true
     }
 
+    lint {
+        // Release builds are validated by tests and by the debug lint run;
+        // skipping lintVital keeps assembleRelease from downloading the
+        // multi-hundred-megabyte lint toolchain on every CI machine.
+        checkReleaseBuilds = false
+    }
+
     dependenciesInfo {
         // The dependency metadata is only used by Play Console tooling and is
         // not needed by the APK itself.
