@@ -1,0 +1,178 @@
+name: Release APKs
+
+# Push a version tag (for example `v1.0.0`) on a commit in main to build,
+# sign and attach the APKs to a GitHub release with that tag.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tagged commit is on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag ${GITHUB_REF_NAME} (${GITHUB_SHA}) is not on origin/main. Push the commit to main before tagging."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up host Python 3.11 for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Select Chaquopy host Python
+        run: |
+          python --version
+          echo "PYMOB_BUILD_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 34 platform
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Read app version
+        id: version
+        run: |
+          version_name=$(grep -m1 'versionName = ' app/build.gradle.kts \
+            | sed -E 's/.*"([^"]+)".*/\1/')
+          version_code=$(grep -m1 'versionCode = ' app/build.gradle.kts \
+            | sed -E 's/.*= ([0-9]+).*/\1/')
+          if [ -z "$version_name" ] || [ -z "$version_code" ]; then
+            echo "::error::Could not read versionName/versionCode from app/build.gradle.kts"
+            exit 1
+          fi
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "PyMob app version $version_name ($version_code), tag ${GITHUB_REF_NAME}"
+
+      - name: Check signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is not set. See readme.md → GitHub releases."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/pymob-release.jks
+          {
+            echo "storeFile=keystore/pymob-release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Build signed release APKs
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Verify APK signatures
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f \
+            | sort -V | tail -1)
+          test -n "$apksigner"
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "== $apk"
+            "$apksigner" verify --print-certs "$apk"
+          done
+
+      - name: Write checksums
+        run: |
+          cd app/build/outputs/apk/release
+          ls -lh *.apk
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          cat > release-notes.md <<EOF
+          # PyMob ${GITHUB_REF_NAME}
+
+          App version **${VERSION_NAME}** (versionCode **${VERSION_CODE}**), built from
+          commit \`${GITHUB_SHA}\` by [the release workflow](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
+
+          ## Install
+
+          Download the APK that matches the phone, then open it or run:
+
+          \`\`\`bash
+          adb install -r app-arm64-v8a-release.apk
+          \`\`\`
+
+          | APK | Use |
+          |---|---|
+          | \`app-arm64-v8a-release.apk\` | most current phones (recommended) |
+          | \`app-armeabi-v7a-release.apk\` | older 32-bit phones |
+          | \`app-x86_64-release.apk\` | emulators and x86 tablets |
+          | \`app-universal-release.apk\` | one file for any device (largest) |
+
+          Verify a download against \`SHA256SUMS.txt\`:
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt
+          \`\`\`
+
+          The debug and release builds share the same local signing key, so a
+          release APK can be installed over a debug build without losing projects.
+          EOF
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: PyMob ${{ github.ref_name }} — app version ${{ steps.version.outputs.name }}
+          body_path: release-notes.md
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt
+
+      - name: Remove signing material
+        if: always()
+        run: rm -f keystore.properties keystore/pymob-release.jks
