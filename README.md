@@ -2,6 +2,25 @@
 
 A compact, offline Python IDE for first-year computer-science courses on Android.
 
+---
+
+<img width="514" height="332" alt="image" src="https://github.com/user-attachments/assets/4602ceea-577c-40e5-8942-37a0a90aae3a" />
+
+---
+
+---
+
+<img width="250" height="332" alt="image" src="https://github.com/user-attachments/assets/b49dbe18-2ab9-4e75-8e34-3ec630538acc" />
+
+---
+
+---
+
+<img width="250" height="332" alt="image" src="https://github.com/user-attachments/assets/57de1614-0ce2-4cd0-8b80-b50f8f95ec58" />
+
+---
+
+
 PyMob bundles CPython 3.11 together with the teaching stack used in CS1
 (``cs1robots``, ``cs1graphics``, ``cs1media`` and ``easygui``) and a library of
 ``.wld`` robot worlds, so students can write, run and debug assignments on a
