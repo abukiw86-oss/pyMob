@@ -48,11 +48,24 @@ jobs:
           python --version
           echo "PYMOB_BUILD_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      # GitHub-hosted runners already ship the Android SDK (ANDROID_HOME points
+      # at it), so no setup action is needed. android-actions/setup-android was
+      # removed because it runs `sdkmanager tools`, and Google deleted the
+      # legacy `tools` package from its repository.
       - name: Install Android 34 platform
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::No Android SDK found. GitHub-hosted runners set ANDROID_HOME; self-hosted runners need the SDK installed."
+            exit 1
+          fi
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-34" "build-tools;34.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
